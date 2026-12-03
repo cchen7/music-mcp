@@ -7,15 +7,11 @@ on:
     branches: [main, master]
 jobs:
   sdm-verify:
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      # Bootstrap work item: add the stack's toolchain and dependency install here
-      # (use each action's current major version), for example:
-      #   - uses: actions/setup-node@vN   (node-version, cache: npm)   then  - run: npm ci
-      #   - uses: astral-sh/setup-uv@vN                                then  - run: uv sync
       - name: Install dependencies (make setup, if defined)
         run: if grep -Eq '^setup[[:space:]]*:' Makefile 2>/dev/null; then make setup; fi
       - name: SDM verify
