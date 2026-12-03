@@ -140,12 +140,15 @@ enum AgentDJEntrypoint {
             return FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".adj-\(safeName)", isDirectory: true)
         }
+        #endif
+        #if DEBUG
         let redirectURL = InternalChannelPaths.defaultDirectory()
             .appendingPathComponent("redirect-ipc-name.txt")
         if let redirected = try? String(contentsOf: redirectURL, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !redirected.isEmpty
         {
+            try? FileManager.default.removeItem(at: redirectURL)
             return FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".adj-\(redirected)", isDirectory: true)
         }
@@ -176,45 +179,58 @@ enum AgentDJEntrypoint {
             .resolvingSymlinksInPath()
 
         #if DEBUG
+        try FileManager.default.createDirectory(
+            at: ipcDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
         if useFakeMusic {
-            try FileManager.default.createDirectory(
-                at: ipcDir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
-            )
             let flagURL = ipcDir.appendingPathComponent("fake-music.flag")
             try Data("1".utf8).write(to: flagURL, options: .atomic)
         }
+        if let idx = rawArgs.firstIndex(of: "--ipc-name"), idx + 1 < rawArgs.count {
+            let defaultDir = InternalChannelPaths.defaultDirectory()
+            try FileManager.default.createDirectory(
+                at: defaultDir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+            )
+            let redirectURL = defaultDir.appendingPathComponent("redirect-ipc-name.txt")
+            try Data(rawArgs[idx + 1].utf8).write(to: redirectURL, options: .atomic)
+        }
         #endif
 
-        let maybeAppURL = execURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
+        let bundleURL = Bundle.main.bundleURL
+        let maybeAppURL: URL = bundleURL.pathExtension == "app"
+            ? bundleURL
+            : execURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
 
-        // Try LaunchServices background launch first when targeting the default container IPC dir
-        if ipcDir.standardizedFileURL == InternalChannelPaths.defaultDirectory().standardizedFileURL,
-           maybeAppURL.pathExtension == "app",
-           ProcessInfo.processInfo.environment["CI"] != "true"
-        {
+        if maybeAppURL.pathExtension == "app" {
             let client = InternalChannelClient(directoryURL: ipcDir)
+            let useSeparateInstance = (ipcDir.standardizedFileURL != InternalChannelPaths.defaultDirectory().standardizedFileURL)
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             config.addsToRecentItems = false
-            config.createsNewApplicationInstance = false
-            if (try? await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: config)) != nil {
-                for _ in 0..<15 {
+            config.createsNewApplicationInstance = useSeparateInstance
+            do {
+                _ = try await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: config)
+                for _ in 0..<25 {
                     if client.ping() { return }
                     try? await Task.sleep(for: .milliseconds(100))
                 }
-                // Stale running instance had its socket removed; launch a fresh instance
-                let freshConfig = NSWorkspace.OpenConfiguration()
-                freshConfig.activates = false
-                freshConfig.addsToRecentItems = false
-                freshConfig.createsNewApplicationInstance = true
-                if (try? await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: freshConfig)) != nil {
+                if !useSeparateInstance {
+                    let freshConfig = NSWorkspace.OpenConfiguration()
+                    freshConfig.activates = false
+                    freshConfig.addsToRecentItems = false
+                    freshConfig.createsNewApplicationInstance = true
+                    _ = try await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: freshConfig)
                     return
                 }
+            } catch {
+                FileHandle.standardError.write(Data("NSWorkspace openApplication error: \(error)\n".utf8))
             }
         }
 

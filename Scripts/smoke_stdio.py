@@ -104,7 +104,12 @@ def main() -> int:
                 "params": {"name": "player_control", "arguments": {"action": "play"}},
             },
         )
-        assert call_res["result"].get("isError") is False, call_res
+        if call_res["result"].get("isError") is not False:
+            if proc.stdin:
+                proc.stdin.close()
+                proc.stdin = None
+            err_out = proc.stderr.read() if proc.stderr else ""
+            raise AssertionError(f"tools/call failed: {call_res} | stderr={err_out}")
         text_payload = json.loads(call_res["result"]["content"][0]["text"])
         assert text_payload["state"] == "playing", text_payload
         assert state_file.is_file(), "Expected resident state.json after tools/call"
