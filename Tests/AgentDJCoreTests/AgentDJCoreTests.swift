@@ -150,5 +150,8 @@ final class AgentDJCoreTests: XCTestCase {
             CatalogStoreQueueBridge.isAvailable,
             "MPMusicPlayerStoreQueueDescriptor bridge must be available on macOS to avoid ITLibrary folder TCC prompts"
         )
+        // Missing ivar lookup must return nil safely rather than throwing NSUnknownKeyException
+        let dummy = NSObject()
+        XCTAssertNil(CatalogStoreQueueBridge.safeObjectIvar(from: dummy, named: "_nonExistentPrivateIvar"))
     }
 }

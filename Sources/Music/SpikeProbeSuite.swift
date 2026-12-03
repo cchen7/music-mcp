@@ -288,14 +288,22 @@ public enum SpikeProbeSuite {
                 return "insufficient_catalog_songs=\(songs.count)"
             }
             let player = ApplicationMusicPlayer.shared
-            _ = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: [songs[0].id.rawValue, songs[1].id.rawValue])
+            let setOK = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: [songs[0].id.rawValue, songs[1].id.rawValue])
+            if !setOK {
+                player.queue = [songs[0], songs[1]]
+            }
             try await player.prepareToPlay()
+            lines.append("store_bridge_used=\(setOK)")
             lines.append("initial_queue=\(player.queue.entries.map(\.title))")
 
-            _ = await CatalogStoreQueueBridge.insertStoreQueueNext(storeIDs: [songs[2].id.rawValue])
+            if !(await CatalogStoreQueueBridge.insertStoreQueueNext(storeIDs: [songs[2].id.rawValue])) {
+                try await player.queue.insert(songs[2], position: .afterCurrentEntry)
+            }
             lines.append("after_insert_next=\(player.queue.entries.map(\.title))")
 
-            _ = await CatalogStoreQueueBridge.appendStoreQueue(storeIDs: [songs[3].id.rawValue])
+            if !(await CatalogStoreQueueBridge.appendStoreQueue(storeIDs: [songs[3].id.rawValue])) {
+                try await player.queue.insert(songs[3], position: .tail)
+            }
             lines.append("after_insert_tail=\(player.queue.entries.map(\.title))")
 
             if player.queue.entries.count >= 3 {

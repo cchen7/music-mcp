@@ -12,12 +12,16 @@ import ObjectiveC.runtime
 /// `~/Desktop`, or `~/Downloads` and triggers unwanted macOS TCC folder permission prompts.
 public enum CatalogStoreQueueBridge {
     public static var isAvailable: Bool {
-        guard let descriptorClass = NSClassFromString("MPMusicPlayerStoreQueueDescriptor") as? NSObject.Type else {
+        guard let player = underlyingMPController(),
+              let descriptorClass = NSClassFromString("MPMusicPlayerStoreQueueDescriptor") as? NSObject.Type
+        else {
             return false
         }
         let initStoreSel = NSSelectorFromString("initWithStoreIDs:")
+        let setStoreSel = NSSelectorFromString("setQueueWithStoreIDs:")
+        let setDescSel = NSSelectorFromString("setQueueWithDescriptor:")
         return descriptorClass.instancesRespond(to: initStoreSel)
-            && underlyingMPController() != nil
+            && (player.responds(to: setStoreSel) || player.responds(to: setDescSel))
     }
 
     @MainActor
@@ -69,34 +73,48 @@ public enum CatalogStoreQueueBridge {
         return true
     }
 
-    private static func underlyingMPController() -> NSObject? {
-        guard let sup = Mirror(reflecting: ApplicationMusicPlayer.shared).superclassMirror,
-              let wrapper = sup.children.first(where: { $0.label == "underlyingPlayerController" })?.value as? NSObject,
-              let inner = wrapper.value(forKey: "_underlyingPlayerController") as? NSObject
+    public static func safeObjectIvar(from object: AnyObject, named ivarName: String) -> NSObject? {
+        guard let cls: AnyClass = object_getClass(object),
+              let ivar = class_getInstanceVariable(cls, ivarName),
+              let encPtr = ivar_getTypeEncoding(ivar)
         else {
             return nil
         }
-        return inner
+        let encoding = String(cString: encPtr)
+        guard encoding.hasPrefix("@") else {
+            return nil
+        }
+        return object_getIvar(object, ivar) as? NSObject
+    }
+
+    private static func underlyingMPController() -> NSObject? {
+        guard let sup = Mirror(reflecting: ApplicationMusicPlayer.shared).superclassMirror,
+              let wrapper = sup.children.first(where: { $0.label == "underlyingPlayerController" })?.value as? NSObject
+        else {
+            return nil
+        }
+        return safeObjectIvar(from: wrapper, named: "_underlyingPlayerController")
     }
 
     private static func makeStoreDescriptor(storeIDs: [String]) -> NSObject? {
-        guard let classObj = NSClassFromString("MPMusicPlayerStoreQueueDescriptor") as? NSObject.Type else {
+        guard let classObj = NSClassFromString("MPMusicPlayerStoreQueueDescriptor") as? NSObject.Type,
+              let metaClass = object_getClass(classObj)
+        else {
             return nil
         }
         let allocSel = NSSelectorFromString("alloc")
         let initSel = NSSelectorFromString("initWithStoreIDs:")
         guard classObj.responds(to: allocSel),
               classObj.instancesRespond(to: initSel),
-              let allocImp = class_getMethodImplementation(object_getClass(classObj), allocSel)
+              let allocImp = class_getMethodImplementation(metaClass, allocSel),
+              let initImp = class_getMethodImplementation(classObj, initSel)
         else {
             return nil
         }
         typealias AllocFn = @convention(c) (AnyClass, Selector) -> UnsafeMutableRawPointer?
         typealias InitFn = @convention(c) (UnsafeMutableRawPointer, Selector, NSArray) -> Unmanaged<NSObject>?
         let allocFn = unsafeBitCast(allocImp, to: AllocFn.self)
-        guard let rawSelf = allocFn(classObj, allocSel),
-              let initImp = class_getMethodImplementation(classObj, initSel)
-        else {
+        guard let rawSelf = allocFn(classObj, allocSel) else {
             return nil
         }
         let initFn = unsafeBitCast(initImp, to: InitFn.self)
