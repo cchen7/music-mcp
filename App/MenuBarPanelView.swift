@@ -5,6 +5,7 @@ import MCPCore
 import Music
 @preconcurrency import MusicKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 extension Notification.Name {
     static let agentDJDidExecuteTool = Notification.Name("dev.agentdj.didExecuteTool")
@@ -202,6 +203,162 @@ final class MenuBarPanelModel: ObservableObject {
         }
     }
 
+    func seek(to seconds: Double) {
+        guard let service else { return }
+        lastErrorText = nil
+        Task {
+            do {
+                _ = try await service.playerSeek(seconds: seconds)
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func toggleShuffle() {
+        guard let service else { return }
+        let nextShuffle = !uiState.shuffle
+        Task {
+            do {
+                _ = try await service.playerModes(shuffle: nextShuffle, repeatMode: nil)
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func cycleRepeatMode() {
+        guard let service else { return }
+        let nextRepeat: RepeatModeOption = {
+            switch uiState.repeatMode {
+            case "off": return .all
+            case "all": return .one
+            default: return .off
+            }
+        }()
+        Task {
+            do {
+                _ = try await service.playerModes(shuffle: nil, repeatMode: nextRepeat)
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func setSleepTimer(_ command: SleepTimerCommand) {
+        guard let service else { return }
+        lastErrorText = nil
+        Task {
+            do {
+                _ = try await service.sleepTimer(command: command)
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func jumpToQueueEntry(_ entryID: String) {
+        guard let service, !isBusy else { return }
+        isBusy = true
+        lastErrorText = nil
+        Task {
+            do {
+                _ = try await service.queueEdit(
+                    action: .jump,
+                    entryIDs: [entryID],
+                    toIndex: nil,
+                    clientName: nil
+                )
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+            isBusy = false
+        }
+    }
+
+    func removeQueueEntry(_ entryID: String) {
+        guard let service else { return }
+        lastErrorText = nil
+        Task {
+            do {
+                _ = try await service.queueEdit(
+                    action: .remove,
+                    entryIDs: [entryID],
+                    toIndex: nil,
+                    clientName: nil
+                )
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func moveQueueEntry(entryID: String, toUpNextIndex: Int) {
+        guard let service else { return }
+        lastErrorText = nil
+        Task {
+            do {
+                _ = try await service.queueEdit(
+                    action: .move,
+                    entryIDs: [entryID],
+                    toIndex: toUpNextIndex,
+                    clientName: nil
+                )
+                await refresh()
+            } catch let toolErr as AgentDJToolError {
+                lastErrorText = toolErr.message
+            } catch {
+                lastErrorText = error.localizedDescription
+            }
+        }
+    }
+
+    func openTrackInMusic(_ track: TrackSummary) {
+        if let rawURL = track.url {
+            if rawURL.hasPrefix("https://music.apple.com") {
+                let deep = "music://" + rawURL.dropFirst("https://".count)
+                if let deepURL = URL(string: deep), NSWorkspace.shared.open(deepURL) {
+                    return
+                }
+            }
+            if let webURL = URL(string: rawURL), NSWorkspace.shared.open(webURL) {
+                return
+            }
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Music.app"))
+    }
+
+    func copyTrackInfo(_ track: TrackSummary) {
+        var text = "\(track.title) — \(track.artist)"
+        if !track.album.isEmpty {
+            text += "（\(track.album)）"
+        }
+        if let url = track.url, !url.isEmpty {
+            text += "\n\(url)"
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+    }
+
     #if DEBUG
     func playDebugDemo() {
         guard let service, !isBusy else { return }
@@ -252,7 +409,9 @@ final class MenuBarPanelModel: ObservableObject {
     }
 
     private func updatePollTimerState() {
-        let needsPolling = isPanelVisible || uiState.playbackState == "playing"
+        let needsPolling = isPanelVisible
+            || uiState.playbackState == "playing"
+            || uiState.sleepTimerRemainingSeconds != nil
         if needsPolling {
             guard pollTimer == nil else { return }
             pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -352,6 +511,10 @@ struct StatusPillView: View {
 
 struct MenuBarPanelView: View {
     @ObservedObject var model: MenuBarPanelModel
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var scrubPreviewSeconds: Double?
+    @State private var showAllUpNext: Bool = false
+    @State private var draggingEntryID: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -359,7 +522,7 @@ struct MenuBarPanelView: View {
 
             switch model.uiState.authorizationStatus {
             case "authorized":
-                authorizedNowPlayingSection
+                authorizedContent
             case "denied", "restricted":
                 authorizationDeniedCard
             default:
@@ -475,26 +638,120 @@ struct MenuBarPanelView: View {
         .padding(.bottom, 12)
     }
 
-    private var authorizedNowPlayingSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if model.uiState.canPlayCatalog == false {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.system(size: 13))
-                    Text("当前账户没有有效的 Apple Music 订阅，AI 仍可搜索曲库，但无法直接播放歌曲。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private var authorizedContent: some View {
+        if model.uiState.canPlayCatalog == false && model.uiState.currentTrack == nil {
+            noSubscriptionStateView
+        } else if let track = model.uiState.currentTrack {
+            VStack(spacing: 0) {
+                if model.uiState.canPlayCatalog == false {
+                    noSubscriptionBanner
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 8)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.orange.opacity(0.12))
-                )
-            }
 
+                activeNowPlayingSection(track: track)
+
+                if !model.uiState.upNextEntries.isEmpty {
+                    Divider()
+                        .padding(.horizontal, 14)
+                    upNextSection
+                }
+            }
+        } else {
+            emptyReadyCard
+        }
+    }
+
+    private var noSubscriptionBanner: some View {
+        let bgOpacity = colorScheme == .dark ? 0.22 : 0.14
+        return HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("没有检测到 Apple Music 订阅")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("可以搜索，不能播放。订阅后会自动恢复，无需重启。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(bgOpacity))
+        )
+    }
+
+    private var noSubscriptionStateView: some View {
+        VStack(spacing: 10) {
+            noSubscriptionBanner
+
+            VStack(spacing: 8) {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+                Text("暂时不能播放")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("你的 AI 仍然可以搜索曲库、查看专辑和歌单。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.top, 20)
+            .padding(.bottom, 18)
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
+        .padding(.bottom, 14)
+    }
+
+    private var emptyReadyCard: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary)
+            Text("还没有在播放")
+                .font(.body.weight(.medium))
+                .foregroundStyle(.primary)
+            Text("对你的 AI 说一句，比如：「放点适合写代码的歌」")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 20)
+        .padding(.bottom, 18)
+        .padding(.horizontal, 18)
+        .frame(maxWidth: .infinity)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+        )
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 14)
+    }
+
+    private func activeNowPlayingSection(track: TrackSummary) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let setTitle = model.uiState.setTitle, !setTitle.isEmpty {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
@@ -511,43 +768,28 @@ struct MenuBarPanelView: View {
             HStack(spacing: 12) {
                 artworkThumbnail
 
-                if let track = model.uiState.currentTrack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                        Text(artistAlbumLine(for: track))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    Text(artistAlbumLine(for: track))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
 
-                        if let pos = model.uiState.queuePosition,
-                           let count = model.uiState.queueCount,
-                           count > 0
-                        {
-                            Text("第 \(pos) 首，共 \(count) 首")
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                        }
+                    if let pos = model.uiState.queuePosition,
+                       let count = model.uiState.queueCount,
+                       count > 0
+                    {
+                        Text("第 \(pos) 首，共 \(count) 首")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("还没有正在播放的音乐")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-
-                        Text("对 Codex 或 Antigravity 说“放点轻松的爵士”即可开始播放。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             progressBarSection
@@ -573,7 +815,12 @@ struct MenuBarPanelView: View {
                     )
                 )
 
-            if let url = model.uiState.currentArtworkURL {
+            if let mkArt = model.uiState.currentMusicArtwork {
+                ArtworkImage(mkArt, width: 56, height: 56)
+            } else if let url = model.uiState.currentArtworkURL,
+                      let scheme = url.scheme?.lowercased(),
+                      scheme == "https" || scheme == "http"
+            {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
@@ -599,7 +846,8 @@ struct MenuBarPanelView: View {
 
     private var progressBarSection: some View {
         let duration = Double(max(0, model.uiState.currentTrack?.duration_s ?? 0))
-        let elapsed = min(max(0, model.uiState.elapsedSeconds), duration > 0 ? duration : model.uiState.elapsedSeconds)
+        let rawElapsed = scrubPreviewSeconds ?? model.uiState.elapsedSeconds
+        let elapsed = min(max(0, rawElapsed), duration > 0 ? duration : rawElapsed)
         let fraction = duration > 0 ? min(1.0, max(0.0, elapsed / duration)) : 0.0
         let remaining = duration > 0 ? max(0, duration - elapsed) : 0
 
@@ -611,11 +859,34 @@ struct MenuBarPanelView: View {
                         .frame(height: 4)
 
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color.secondary)
+                        .fill(scrubPreviewSeconds != nil ? Color.accentColor : Color.secondary)
                         .frame(width: max(0, geo.size.width * fraction), height: 4)
                 }
+                .frame(height: 12)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            guard duration > 0 else { return }
+                            let ratio = min(1.0, max(0.0, value.location.x / max(1, geo.size.width)))
+                            scrubPreviewSeconds = ratio * duration
+                        }
+                        .onEnded { value in
+                            guard duration > 0 else {
+                                scrubPreviewSeconds = nil
+                                return
+                            }
+                            let ratio = min(1.0, max(0.0, value.location.x / max(1, geo.size.width)))
+                            let target = ratio * duration
+                            scrubPreviewSeconds = nil
+                            model.seek(to: target)
+                        }
+                )
             }
-            .frame(height: 4)
+            .frame(height: 12)
+            .accessibilityElement()
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(duration > 0 ? "\(formatTime(elapsed))，剩余 \(formatTime(remaining))" : formatTime(elapsed))
 
             HStack {
                 Text(formatTime(elapsed))
@@ -634,16 +905,32 @@ struct MenuBarPanelView: View {
         let isPlaying = model.uiState.playbackState == "playing"
 
         return HStack {
-            HStack(spacing: 14) {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(model.uiState.shuffle ? Color.accentColor : Color.secondary.opacity(0.45))
-                    .accessibilityLabel(model.uiState.shuffle ? "随机播放已开启" : "随机播放已关闭")
+            HStack(spacing: 12) {
+                Button {
+                    model.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.uiState.shuffle ? Color.accentColor : Color.secondary)
+                .help(model.uiState.shuffle ? "关闭随机播放" : "开启随机播放")
+                .accessibilityLabel(model.uiState.shuffle ? "随机播放，已开启" : "随机播放，已关闭")
 
-                Image(systemName: model.uiState.repeatMode == "one" ? "repeat.1" : "repeat")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(model.uiState.repeatMode != "off" ? Color.accentColor : Color.secondary.opacity(0.45))
-                    .accessibilityLabel("循环模式：\(model.uiState.repeatMode)")
+                Button {
+                    model.cycleRepeatMode()
+                } label: {
+                    Image(systemName: model.uiState.repeatMode == "one" ? "repeat.1" : "repeat")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(model.uiState.repeatMode != "off" ? Color.accentColor : Color.secondary)
+                .help("切换循环模式（关 / 全部 / 单曲）")
+                .accessibilityLabel("循环模式：\(repeatAccessibilityLabel)")
             }
 
             Spacer()
@@ -691,22 +978,170 @@ struct MenuBarPanelView: View {
 
             Spacer()
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     model.openSoundSettings()
                 } label: {
                     Image(systemName: "speaker.wave.2.fill")
                         .font(.system(size: 12, weight: .medium))
-                        .frame(width: 24, height: 24)
+                        .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .help("打开系统声音设置")
                 .accessibilityLabel("声音输出设置")
+
+                sleepTimerMenu
             }
         }
         .padding(.top, 2)
+    }
+
+    private var sleepTimerMenu: some View {
+        Menu {
+            Button("15 分钟") {
+                model.setSleepTimer(.minutes(15))
+            }
+            Button("30 分钟") {
+                model.setSleepTimer(.minutes(30))
+            }
+            Button("60 分钟") {
+                model.setSleepTimer(.minutes(60))
+            }
+            Button("本首结束后") {
+                model.setSleepTimer(.endOfTrack)
+            }
+            .disabled(model.uiState.currentTrack == nil)
+
+            Divider()
+
+            Button("关闭") {
+                model.setSleepTimer(.cancel)
+            }
+            .disabled(model.uiState.sleepTimerRemainingSeconds == nil)
+        } label: {
+            if let rem = model.uiState.sleepTimerRemainingSeconds {
+                HStack(spacing: 3) {
+                    Image(systemName: "timer")
+                        .font(.system(size: 10, weight: .medium))
+                    Text(formatTime(Double(rem)))
+                        .font(.caption2.weight(.medium).monospacedDigit())
+                }
+                .foregroundStyle(.secondary)
+                .padding(.leading, 6)
+                .padding(.trailing, 7)
+                .padding(.vertical, 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+            } else {
+                Image(systemName: "timer")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+            }
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("定时停止播放")
+        .accessibilityLabel(
+            model.uiState.sleepTimerRemainingSeconds.map { "睡眠定时，剩余 \(formatTime(Double($0)))" } ?? "睡眠定时"
+        )
+    }
+
+    private var upNextSection: some View {
+        let allUpcoming = model.uiState.upNextEntries
+        let displayed = showAllUpNext ? allUpcoming : Array(allUpcoming.prefix(4))
+        let totalMins = max(1, Int((Double(model.uiState.upNextDurationSeconds) / 60.0).rounded()))
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                HStack(spacing: 6) {
+                    Text("接下来")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Text("\(allUpcoming.count) 首 · \(totalMins) 分钟")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                if allUpcoming.count > 4 {
+                    Button(showAllUpNext ? "收起" : "全部") {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            showAllUpNext.toggle()
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.accentColor)
+                }
+            }
+            .padding(.bottom, 2)
+
+            if showAllUpNext && allUpcoming.count > 4 {
+                ScrollView {
+                    upNextRowsList(entries: displayed, fullUpcoming: allUpcoming)
+                }
+                .frame(maxHeight: 220)
+            } else {
+                upNextRowsList(entries: displayed, fullUpcoming: allUpcoming)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func upNextRowsList(entries: [SetEntry], fullUpcoming: [SetEntry]) -> some View {
+        VStack(spacing: 2) {
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
+                QueueRowView(
+                    entry: entry,
+                    durationText: formatTime(Double(entry.track.duration_s)),
+                    onPlayNext: {
+                        model.moveQueueEntry(entryID: entry.id, toUpNextIndex: 0)
+                    },
+                    onJumpNow: {
+                        model.jumpToQueueEntry(entry.id)
+                    },
+                    onRemove: {
+                        model.removeQueueEntry(entry.id)
+                    },
+                    onOpenInMusic: {
+                        model.openTrackInMusic(entry.track)
+                    },
+                    onCopyInfo: {
+                        model.copyTrackInfo(entry.track)
+                    }
+                )
+                .onDrag {
+                    draggingEntryID = entry.id
+                    return NSItemProvider(object: entry.id as NSString)
+                }
+                .onDrop(
+                    of: [UTType.plainText, UTType.text],
+                    delegate: QueueRowDropDelegate(
+                        targetIndex: index,
+                        fullUpcoming: fullUpcoming,
+                        draggingEntryID: $draggingEntryID,
+                        onCommitMove: { sourceID, destIndex in
+                            model.moveQueueEntry(entryID: sourceID, toUpNextIndex: destIndex)
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    private var repeatAccessibilityLabel: String {
+        switch model.uiState.repeatMode {
+        case "one": return "单曲循环"
+        case "all": return "列表循环"
+        default: return "关闭"
+        }
     }
 
     private func inlineErrorBanner(_ message: String) -> some View {
@@ -776,5 +1211,136 @@ struct MenuBarPanelView: View {
         let mins = total / 60
         let secs = total % 60
         return String(format: "%d:%02d", mins, secs)
+    }
+}
+
+private struct QueueRowView: View {
+    let entry: SetEntry
+    let durationText: String
+    let onPlayNext: () -> Void
+    let onJumpNow: () -> Void
+    let onRemove: () -> Void
+    let onOpenInMusic: () -> Void
+    let onCopyInfo: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color("BrandViolet").opacity(0.18),
+                                Color.accentColor.opacity(0.14)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                if let mkArt = entry.musicArtwork {
+                    ArtworkImage(mkArt, width: 32, height: 32)
+                } else if let url = entry.artworkURL,
+                          let scheme = url.scheme?.lowercased(),
+                          scheme == "https" || scheme == "http"
+                {
+                    AsyncImage(url: url) { phase in
+                        switch phase {
+                        case .success(let image):
+                            image
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        default:
+                            Image(systemName: "music.note")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 32, height: 32)
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(entry.track.title)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Text(entry.track.artist)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(durationText)
+                .font(.callout.monospacedDigit())
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .onTapGesture(count: 2, perform: onJumpNow)
+        .contextMenu {
+            Button(action: onPlayNext) {
+                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            Button(action: onRemove) {
+                Label("从队列移除", systemImage: "minus.circle")
+            }
+            Divider()
+            Button(action: onOpenInMusic) {
+                Label("在“音乐”中打开", systemImage: "arrow.up.forward.app")
+            }
+            Button(action: onCopyInfo) {
+                Label("复制歌曲信息", systemImage: "doc.on.doc")
+            }
+        }
+    }
+}
+
+private struct QueueRowDropDelegate: DropDelegate {
+    let targetIndex: Int
+    let fullUpcoming: [SetEntry]
+    @Binding var draggingEntryID: String?
+    let onCommitMove: (String, Int) -> Void
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer { draggingEntryID = nil }
+        if let sourceID = draggingEntryID {
+            if fullUpcoming.indices.contains(targetIndex), fullUpcoming[targetIndex].id == sourceID {
+                return false
+            }
+            onCommitMove(sourceID, targetIndex)
+            return true
+        }
+        guard let provider = info.itemProviders(for: [UTType.plainText, UTType.text]).first else {
+            return false
+        }
+        provider.loadObject(ofClass: NSString.self) { item, _ in
+            guard let raw = item as? String, !raw.isEmpty else { return }
+            DispatchQueue.main.async {
+                onCommitMove(raw, targetIndex)
+            }
+        }
+        return true
     }
 }

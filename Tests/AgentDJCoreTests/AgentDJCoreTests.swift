@@ -18,29 +18,40 @@ private actor Counter {
 final class AgentDJCoreTests: XCTestCase {
     func testToolAnnotationsFollowPRDSection543() {
         let toolsByName = Dictionary(uniqueKeysWithValues: ToolCatalog.allTools.map { ($0.name, $0) })
-        XCTAssertEqual(
-            Set(toolsByName.keys),
-            ["catalog_search", "queue_play", "player_status", "player_control"]
-        )
+        let expectedT0Tools: Set<String> = [
+            "catalog_search",
+            "artist_details",
+            "album_tracks",
+            "top_charts",
+            "playlist_tracks",
+            "queue_play",
+            "collection_play",
+            "player_status",
+            "queue_get",
+            "queue_edit",
+            "player_control",
+            "player_seek",
+            "sleep_timer",
+            "player_modes",
+            "set_title"
+        ]
+        XCTAssertEqual(Set(toolsByName.keys), expectedT0Tools)
+        XCTAssertEqual(ToolCatalog.allTools.count, 15)
 
-        let searchTool = try! XCTUnwrap(toolsByName["catalog_search"])
-        XCTAssertEqual(searchTool.annotations.readOnlyHint, true)
-        XCTAssertEqual(searchTool.annotations.destructiveHint, false)
-
-        let queuePlayTool = try! XCTUnwrap(toolsByName["queue_play"])
-        XCTAssertEqual(queuePlayTool.annotations.readOnlyHint, false)
-        XCTAssertEqual(queuePlayTool.annotations.destructiveHint, false)
-
-        let statusTool = try! XCTUnwrap(toolsByName["player_status"])
-        XCTAssertEqual(statusTool.annotations.readOnlyHint, true)
-        XCTAssertEqual(statusTool.annotations.destructiveHint, false)
-
-        let controlTool = try! XCTUnwrap(toolsByName["player_control"])
-        XCTAssertEqual(controlTool.annotations.readOnlyHint, false)
-        XCTAssertEqual(controlTool.annotations.destructiveHint, false)
-
-        for name in toolsByName.keys {
-            XCTAssertNotNil(ToolCatalog.permissionTiers[name], "Every tool must declare a PermissionTier (F-PERM-06)")
+        let readOnlyTools: Set<String> = [
+            "catalog_search",
+            "artist_details",
+            "album_tracks",
+            "top_charts",
+            "playlist_tracks",
+            "player_status",
+            "queue_get"
+        ]
+        for (name, tool) in toolsByName {
+            let expectedReadOnly = readOnlyTools.contains(name)
+            XCTAssertEqual(tool.annotations.readOnlyHint, expectedReadOnly, "Mismatch readOnlyHint on \(name)")
+            XCTAssertEqual(tool.annotations.destructiveHint, false, "Every tool must declare destructiveHint=false (\(name))")
+            XCTAssertEqual(ToolCatalog.permissionTiers[name], .t0, "All 15 M2 tools must declare PermissionTier.t0 (\(name))")
             XCTAssertFalse(name.contains("delete"))
             XCTAssertFalse(name.contains("remove_library"))
             XCTAssertFalse(name.contains("rename"))
@@ -71,7 +82,7 @@ final class AgentDJCoreTests: XCTestCase {
         XCTAssertEqual(afterInit, 0, "initialize must not trigger resident backend connection (F-ARCH-03)")
 
         let (tools, _) = try await client.listTools()
-        XCTAssertEqual(tools.count, 4)
+        XCTAssertEqual(tools.count, 15)
         let afterList = await counter.count
         XCTAssertEqual(afterList, 0, "tools/list must not trigger resident backend connection (F-ARCH-03)")
 
@@ -359,5 +370,218 @@ final class AgentDJCoreTests: XCTestCase {
         // At tail with repeatAll=false, stepNext clamps at tail; with repeatAll=true it wraps to 0
         XCTAssertEqual(session.stepNext(repeatAll: false)?.track.id, "2")
         XCTAssertEqual(session.stepNext(repeatAll: true)?.track.id, "1")
+    }
+
+    func testExploreToolsAndCollectionPlayAcrossSubscriptionStates() async throws {
+        let noSubService = FakeMusicService(authorizationStatus: "authorized", hasSubscription: false)
+
+        // Read-only catalog exploration tools must succeed even without subscription
+        let artistRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "artist_details",
+                arguments: ["artist_name": .string("Miles Davis"), "limit_per_section": .int(2)]
+            ),
+            service: noSubService
+        )
+        XCTAssertEqual(artistRes.isError, false)
+        if case .text(let json, _, _) = artistRes.content.first {
+            let decoded = try JSONDecoder().decode(ArtistDetailsResponse.self, from: Data(json.utf8))
+            XCTAssertEqual(decoded.artist.title, "Miles Davis")
+            XCTAssertNotNil(decoded.top_songs)
+            XCTAssertNotNil(decoded.station)
+        }
+
+        let albumRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "album_tracks", arguments: ["album_id": .string("fake-album-001")]),
+            service: noSubService
+        )
+        XCTAssertEqual(albumRes.isError, false)
+
+        let chartRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "top_charts",
+                arguments: [
+                    "kinds": .array([.string("most_played"), .string("city_top")]),
+                    "types": .array([.string("song"), .string("playlist")]),
+                    "limit": .int(3)
+                ]
+            ),
+            service: noSubService
+        )
+        XCTAssertEqual(chartRes.isError, false)
+
+        let editorialPl = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "playlist_tracks",
+                arguments: ["playlist_id": .string("pl.fake001")].merging(["playlist_id": .string("fake-playlist-001")]) { _, new in new }
+            ),
+            service: noSubService
+        )
+        XCTAssertEqual(editorialPl.isError, false)
+
+        // Personal library playlist ('p.*') must return SHARING_OFF when T1 sharing is disabled
+        let personalPl = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "playlist_tracks",
+                arguments: ["playlist_id": .string("p.myLibraryPlaylist")]
+            ),
+            service: noSubService
+        )
+        XCTAssertEqual(personalPl.isError, true)
+        if case .text(let errTxt, _, _) = personalPl.content.first {
+            XCTAssertTrue(errTxt.contains("SHARING_OFF"))
+        }
+
+        // collection_play without subscription returns NO_SUBSCRIPTION
+        let blockedCollection = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "collection_play",
+                arguments: ["id": .string("fake-album-001"), "kind": .string("album")]
+            ),
+            service: noSubService
+        )
+        XCTAssertEqual(blockedCollection.isError, true)
+        if case .text(let errTxt, _, _) = blockedCollection.content.first {
+            XCTAssertTrue(errTxt.contains("NO_SUBSCRIPTION"))
+        }
+
+        // With subscription, collection_play plays album and applies shuffle + custom set_title
+        let subService = FakeMusicService()
+        let okCollection = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "collection_play",
+                arguments: [
+                    "id": .string("fake-album-001"),
+                    "kind": .string("album"),
+                    "shuffle": .bool(true),
+                    "set_title": .string("午夜蓝调特辑")
+                ]
+            ),
+            service: subService
+        )
+        XCTAssertEqual(okCollection.isError, false)
+        if case .text(let colJSON, _, _) = okCollection.content.first {
+            let decoded = try JSONDecoder().decode(CollectionPlayResponse.self, from: Data(colJSON.utf8))
+            XCTAssertEqual(decoded.status.state, "playing")
+            XCTAssertEqual(decoded.status.shuffle, true)
+            XCTAssertEqual(decoded.status.set_title, "午夜蓝调特辑")
+            XCTAssertEqual(decoded.enqueued_count, 3)
+        }
+    }
+
+    func testQueueGetQueueEditModesSeekSetTitleAndSleepTimer() async throws {
+        let service = FakeMusicService()
+
+        // Queue 3 tracks
+        _ = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "queue_play",
+                arguments: [
+                    "song_ids": .array([
+                        .string("fake-song-001"),
+                        .string("fake-song-002"),
+                        .string("fake-song-003")
+                    ]),
+                    "position": .string("now"),
+                    "set_title": .string("初始组名")
+                ]
+            ),
+            service: service
+        )
+
+        // queue_get returns 1 now_playing + 2 up_next entries with entry_id
+        let qGet = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "queue_get", arguments: ["include_history": .bool(true)]),
+            service: service
+        )
+        guard case .text(let qJSON, _, _) = qGet.content.first else { return XCTFail("Expected JSON") }
+        let qDecoded = try JSONDecoder().decode(QueueGetResponse.self, from: Data(qJSON.utf8))
+        XCTAssertEqual(qDecoded.now_playing?.song_id, "fake-song-001")
+        XCTAssertEqual(qDecoded.up_next.map(\.song_id), ["fake-song-002", "fake-song-003"])
+        let thirdEntryID = qDecoded.up_next[1].entry_id
+
+        // Move 3rd song to play next (to_index = 0) and verify artwork + title preserved in uiState (A9 / F-PLAY-07)
+        let moved = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "queue_edit",
+                arguments: [
+                    "action": .string("move"),
+                    "entry_ids": .array([.string(thirdEntryID)]),
+                    "to_index": .int(0)
+                ]
+            ),
+            service: service
+        )
+        XCTAssertEqual(moved.isError, false)
+        if case .text(let mJSON, _, _) = moved.content.first {
+            let mDecoded = try JSONDecoder().decode(QueueEditResponse.self, from: Data(mJSON.utf8))
+            XCTAssertEqual(mDecoded.queue.up_next.map(\.song_id), ["fake-song-003", "fake-song-002"])
+        }
+        let uiAfterMove = await service.uiState()
+        XCTAssertEqual(uiAfterMove.upNextEntries.map(\.track.id), ["fake-song-003", "fake-song-002"])
+        XCTAssertNotNil(uiAfterMove.upNextEntries.first?.artworkURL, "Artwork must be preserved after queue reorder (F-PLAY-07)")
+
+        // Seek to 120s, toggle modes, rename set_title, and verify sleep_timer countdown + auto-pause (A5)
+        let seeked = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "player_seek", arguments: ["seconds": .double(120)]),
+            service: service
+        )
+        XCTAssertEqual(seeked.isError, false)
+
+        let modesRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "player_modes",
+                arguments: ["shuffle": .bool(true), "repeat": .string("all")]
+            ),
+            service: service
+        )
+        XCTAssertEqual(modesRes.isError, false)
+
+        let renamedRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "set_title", arguments: ["title": .string("新歌单标题")]),
+            service: service
+        )
+        XCTAssertEqual(renamedRes.isError, false)
+
+        let timerArmed = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "sleep_timer", arguments: ["minutes": .int(1)]),
+            service: service
+        )
+        guard case .text(let timerJSON, _, _) = timerArmed.content.first else { return XCTFail("Expected JSON") }
+        let timerSnap = try JSONDecoder().decode(PlayerStatusSnapshot.self, from: Data(timerJSON.utf8))
+        XCTAssertEqual(timerSnap.sleep_timer_remaining_s, 60)
+        XCTAssertEqual(timerSnap.set_title, "新歌单标题")
+        XCTAssertEqual(timerSnap.shuffle, true)
+        XCTAssertEqual(timerSnap.repeat_mode, "all")
+
+        await service.advanceSimulatedTime(seconds: 60)
+        let afterTimer = try await service.playerStatus()
+        XCTAssertEqual(afterTimer.state, "paused", "Sleep timer expiry must pause playback automatically (A5)")
+        XCTAssertNil(afterTimer.sleep_timer_remaining_s)
+
+        // Jump to entry and then clear queue
+        let jumped = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "queue_edit",
+                arguments: [
+                    "action": .string("jump"),
+                    "entry_ids": .array([.string(thirdEntryID)])
+                ]
+            ),
+            service: service
+        )
+        XCTAssertEqual(jumped.isError, false)
+        let afterJump = try await service.playerStatus()
+        XCTAssertEqual(afterJump.current_track?.id, "fake-song-003")
+        XCTAssertEqual(afterJump.state, "playing")
+
+        let cleared = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "queue_edit", arguments: ["action": .string("clear")]),
+            service: service
+        )
+        XCTAssertEqual(cleared.isError, false)
+        let afterClear = try await service.playerStatus()
+        XCTAssertEqual(afterClear.state, "stopped")
+        XCTAssertNil(afterClear.current_track)
     }
 }

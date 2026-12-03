@@ -100,15 +100,16 @@ final class InternalChannelTests: XCTestCase {
         let dir = try makeShortTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
 
+        let padding = String(repeating: "extended-remaster-edition-", count: 60)
         let largeSongs: [TrackSummary] = (1...25).map { idx in
             TrackSummary(
                 id: "14226565\(String(format: "%02d", idx))",
                 kind: "song",
-                title: "夜色微风轻松爵士测试曲目第\(idx)首 · Quiet Nights of Quiet Stars Extended Live Recording",
-                artist: "Stan Getz, Astrud Gilberto, Antônio Carlos Jobim & João Gilberto Quartet",
-                album: "Getz/Gilberto Deluxe Remastered Collector Edition Vol. \(idx)",
+                title: "Quiet Nights Jazz Track \(idx)",
+                artist: "Stan Getz & João Gilberto Quartet",
+                album: "Collector Vault \(idx) \(padding)",
                 duration_s: 320 + idx,
-                url: "https://music.apple.com/cn/album/%E5%A4%9C%E8%89%B2%E5%BE%AE%E9%A3%8E-%E8%BD%BB%E6%9D%BE%E7%88%B5%E5%A3%AB-\(idx)/1422655717?i=14226565\(String(format: "%02d", idx))",
+                url: "https://music.apple.com/cn/album/\(padding)/1422655717?i=14226565\(String(format: "%02d", idx))",
                 playable: true,
                 explicit: false
             )
@@ -119,10 +120,16 @@ final class InternalChannelTests: XCTestCase {
         defer { server.stop() }
 
         let client = InternalChannelClient(directoryURL: dir)
+        let state = try client.readStateFile()
         let queries = (1...10).map { Value.string("爵士查询\($0)") }
-        let result = try client.callTool(
-            params: CallTool.Parameters(
-                name: "catalog_search",
+        let rawReply = try client.sendRaw(
+            socketPath: state.socketPath,
+            request: IPCRequest(
+                token: state.token,
+                kind: .callTool,
+                clientName: "LargePayloadClient",
+                clientVersion: "1.0.0",
+                toolName: "catalog_search",
                 arguments: [
                     "queries": .array(queries),
                     "types": .array([
@@ -134,9 +141,11 @@ final class InternalChannelTests: XCTestCase {
                     ]),
                     "limit_per_type": .int(25)
                 ]
-            ),
-            clientInfo: Client.Info(name: "LargePayloadClient", version: "1.0.0")
+            )
         )
+        let wireBytes = try JSONEncoder().encode(rawReply).count
+        XCTAssertGreaterThan(wireBytes, 1_048_576, "Wire IPCResponse must genuinely exceed 1 MiB to guard chunked 16 MiB limit")
+        let result = try XCTUnwrap(rawReply.toolResult)
         XCTAssertEqual(result.isError, false)
         guard case .text(let json, _, _) = result.content.first else {
             return XCTFail("Expected text JSON")
