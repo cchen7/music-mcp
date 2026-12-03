@@ -140,7 +140,11 @@ final class MenuBarPanelModel: ObservableObject {
         isPanelVisible = visible
         updatePollTimerState()
         if visible {
-            refreshNow()
+            if uiState.canPlayCatalog == false {
+                recheckStatus()
+            } else {
+                refreshNow()
+            }
         }
     }
 
@@ -412,6 +416,7 @@ final class MenuBarPanelModel: ObservableObject {
         let needsPolling = isPanelVisible
             || uiState.playbackState == "playing"
             || uiState.sleepTimerRemainingSeconds != nil
+            || uiState.sleepTimerEndOfTrack
         if needsPolling {
             guard pollTimer == nil else { return }
             pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
@@ -540,6 +545,7 @@ struct MenuBarPanelView: View {
             model.setPanelVisible(true)
         }
         .onDisappear {
+            draggingEntryID = nil
             model.setPanelVisible(false)
         }
     }
@@ -1012,14 +1018,18 @@ struct MenuBarPanelView: View {
             Button("本首结束后") {
                 model.setSleepTimer(.endOfTrack)
             }
-            .disabled(model.uiState.currentTrack == nil)
+            .disabled(
+                model.uiState.currentTrack == nil
+                    || model.uiState.currentTrack?.kind == "station"
+                    || (model.uiState.currentTrack?.duration_s ?? 0) <= 0
+            )
 
             Divider()
 
             Button("关闭") {
                 model.setSleepTimer(.cancel)
             }
-            .disabled(model.uiState.sleepTimerRemainingSeconds == nil)
+            .disabled(model.uiState.sleepTimerRemainingSeconds == nil && !model.uiState.sleepTimerEndOfTrack)
         } label: {
             if let rem = model.uiState.sleepTimerRemainingSeconds {
                 HStack(spacing: 3) {
@@ -1326,6 +1336,7 @@ private struct QueueRowDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         defer { draggingEntryID = nil }
         if let sourceID = draggingEntryID {
+            guard fullUpcoming.contains(where: { $0.id == sourceID }) else { return false }
             if fullUpcoming.indices.contains(targetIndex), fullUpcoming[targetIndex].id == sourceID {
                 return false
             }
@@ -1338,6 +1349,7 @@ private struct QueueRowDropDelegate: DropDelegate {
         provider.loadObject(ofClass: NSString.self) { item, _ in
             guard let raw = item as? String, !raw.isEmpty else { return }
             DispatchQueue.main.async {
+                guard fullUpcoming.contains(where: { $0.id == raw }) else { return }
                 onCommitMove(raw, targetIndex)
             }
         }

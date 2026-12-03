@@ -36,19 +36,51 @@ public struct SetSession: Sendable {
     public private(set) var currentIndex: Int
     public private(set) var startedAt: Date?
     public private(set) var lastClientName: String?
+    public private(set) var isShuffleEnabled: Bool
+    private var canonicalOrderIDs: [String]
 
     public init(
         title: String? = nil,
         entries: [SetEntry] = [],
         currentIndex: Int = 0,
         startedAt: Date? = nil,
-        lastClientName: String? = nil
+        lastClientName: String? = nil,
+        isShuffleEnabled: Bool = false
     ) {
         self.title = title
         self.entries = entries
         self.currentIndex = entries.isEmpty ? 0 : min(max(0, currentIndex), entries.count - 1)
         self.startedAt = startedAt
         self.lastClientName = lastClientName
+        self.isShuffleEnabled = isShuffleEnabled
+        self.canonicalOrderIDs = entries.map(\.id)
+    }
+
+    public mutating func restoreCurrentIndex(_ index: Int) {
+        guard !entries.isEmpty else {
+            currentIndex = 0
+            return
+        }
+        currentIndex = min(max(0, index), entries.count - 1)
+    }
+
+    @discardableResult
+    public mutating func setShuffle(_ enabled: Bool) -> Bool {
+        guard isShuffleEnabled != enabled else { return false }
+        isShuffleEnabled = enabled
+        guard entries.count > currentIndex + 2 else { return true }
+        let upcomingRange = (currentIndex + 1)..<entries.count
+        let slice = Array(entries[upcomingRange])
+        if enabled {
+            entries.replaceSubrange(upcomingRange, with: slice.shuffled())
+        } else {
+            let rankByID = Dictionary(uniqueKeysWithValues: canonicalOrderIDs.enumerated().map { ($1, $0) })
+            let restored = slice.sorted { lhs, rhs in
+                (rankByID[lhs.id] ?? Int.max) < (rankByID[rhs.id] ?? Int.max)
+            }
+            entries.replaceSubrange(upcomingRange, with: restored)
+        }
+        return true
     }
 
     public var currentEntry: SetEntry? {
@@ -128,15 +160,15 @@ public struct SetSession: Sendable {
                 continue
             }
             if currentIndex + 1 < entries.count,
-               let upIdx = entries[(currentIndex + 1)..<entries.count].firstIndex(where: {
-                   $0.track.id == rawID && !indicesToRemove.contains(entries.firstIndex(of: $0) ?? -1)
+               let upIdx = ((currentIndex + 1)..<entries.count).first(where: { idx in
+                   entries[idx].track.id == rawID && !indicesToRemove.contains(idx)
                })
             {
                 indicesToRemove.insert(upIdx)
                 continue
             }
-            if let histIdx = entries[0..<min(currentIndex, entries.count)].firstIndex(where: {
-                $0.track.id == rawID && !indicesToRemove.contains(entries.firstIndex(of: $0) ?? -1)
+            if let histIdx = (0..<min(currentIndex, entries.count)).first(where: { idx in
+                entries[idx].track.id == rawID && !indicesToRemove.contains(idx)
             }) {
                 indicesToRemove.insert(histIdx)
                 continue
@@ -146,6 +178,9 @@ public struct SetSession: Sendable {
             }
             return .notFound
         }
+
+        let removedIDs = Set(indicesToRemove.map { entries[$0].id })
+        canonicalOrderIDs.removeAll { removedIDs.contains($0) }
 
         let removedBeforeCurrent = indicesToRemove.filter { $0 < currentIndex }.count
         for idx in indicesToRemove.sorted(by: >) {
@@ -209,9 +244,14 @@ public struct SetSession: Sendable {
         entries newEntries: [SetEntry],
         setTitle: String?,
         clientName: String?,
+        shuffle: Bool? = nil,
         now: Date = Date()
     ) {
-        self.entries = newEntries
+        self.canonicalOrderIDs = newEntries.map(\.id)
+        if let shuffle {
+            self.isShuffleEnabled = shuffle
+        }
+        self.entries = (self.isShuffleEnabled && newEntries.count > 1) ? newEntries.shuffled() : newEntries
         self.currentIndex = 0
         self.title = normalizedTitle(setTitle)
         self.startedAt = newEntries.isEmpty ? nil : now
@@ -233,6 +273,14 @@ public struct SetSession: Sendable {
         }
         let insertionIndex = min(currentIndex + 1, entries.count)
         entries.insert(contentsOf: newEntries, at: insertionIndex)
+        let newIDs = newEntries.map(\.id)
+        if let anchorID = entries.indices.contains(currentIndex) ? entries[currentIndex].id : nil,
+           let canonIdx = canonicalOrderIDs.firstIndex(of: anchorID)
+        {
+            canonicalOrderIDs.insert(contentsOf: newIDs, at: min(canonIdx + 1, canonicalOrderIDs.count))
+        } else {
+            canonicalOrderIDs.append(contentsOf: newIDs)
+        }
         if let updatedTitle = normalizedTitle(setTitle) {
             self.title = updatedTitle
         }
@@ -253,6 +301,7 @@ public struct SetSession: Sendable {
             return
         }
         entries.append(contentsOf: newEntries)
+        canonicalOrderIDs.append(contentsOf: newEntries.map(\.id))
         if let updatedTitle = normalizedTitle(setTitle) {
             self.title = updatedTitle
         }
@@ -288,6 +337,7 @@ public struct SetSession: Sendable {
 
     public mutating func clear() {
         entries.removeAll()
+        canonicalOrderIDs.removeAll()
         currentIndex = 0
         title = nil
         startedAt = nil

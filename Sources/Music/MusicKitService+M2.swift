@@ -162,11 +162,10 @@ extension MusicKitMusicService {
             )
         }
         try await requireActiveSubscription()
+        clearEndOfTrackSleepTimerIfNeeded()
 
         let player = ApplicationMusicPlayer.shared
-        if let shuffle {
-            player.state.shuffleMode = shuffle ? .songs : .off
-        }
+        player.state.shuffleMode = .off
 
         switch kind {
         case .album:
@@ -182,24 +181,25 @@ extension MusicKitMusicService {
                     hint: "Search for another edition or album via catalog_search."
                 )
             }
-            let ordered = (shuffle == true) ? playableSongs.shuffled() : playableSongs
-            let storeIDs = ordered.map(\.0)
+            let rawEntries = playableSongs.map {
+                SetEntry(track: $0.1, artworkURL: $0.2, musicArtwork: $0.3, sourceClient: clientName)
+            }
+            session.replaceQueue(
+                entries: rawEntries,
+                setTitle: setTitle ?? albumData.response.album.title,
+                clientName: clientName,
+                shuffle: shuffle
+            )
+            let storeIDs = session.entries.map(\.track.id)
             guard await CatalogStoreQueueBridge.setStoreQueue(storeIDs: storeIDs) else {
+                session.clear()
                 throw AgentDJToolError(
                     code: .upstreamError,
                     message: "Catalog store queue bridge is unavailable.",
                     hint: "Restart AgentDJ and retry."
                 )
             }
-            let entries = ordered.map {
-                SetEntry(track: $0.1, artworkURL: $0.2, musicArtwork: $0.3, sourceClient: clientName)
-            }
-            session.replaceQueue(
-                entries: entries,
-                setTitle: setTitle ?? albumData.response.album.title,
-                clientName: clientName
-            )
-            markPendingTransition(expectedSongID: entries.first?.track.id)
+            markPendingTransition(expectedSongID: session.entries.first?.track.id)
             setForcedState("playing", duration: 1.5)
             try await player.play()
             updateAppNapActivityInternal(isPlaying: true)
@@ -209,7 +209,7 @@ extension MusicKitMusicService {
             return CollectionPlayResponse(
                 status: snap,
                 collection: albumData.response.album,
-                enqueued_count: entries.count
+                enqueued_count: session.entries.count
             )
 
         case .playlist:
@@ -225,24 +225,25 @@ extension MusicKitMusicService {
                     hint: "Try another playlist from catalog_search."
                 )
             }
-            let ordered = (shuffle == true) ? playableSongs.shuffled() : playableSongs
-            let storeIDs = ordered.map(\.0)
+            let rawEntries = playableSongs.map {
+                SetEntry(track: $0.1, artworkURL: $0.2, musicArtwork: $0.3, sourceClient: clientName)
+            }
+            session.replaceQueue(
+                entries: rawEntries,
+                setTitle: setTitle ?? plData.response.playlist.title,
+                clientName: clientName,
+                shuffle: shuffle
+            )
+            let storeIDs = session.entries.map(\.track.id)
             guard await CatalogStoreQueueBridge.setStoreQueue(storeIDs: storeIDs) else {
+                session.clear()
                 throw AgentDJToolError(
                     code: .upstreamError,
                     message: "Catalog store queue bridge is unavailable.",
                     hint: "Restart AgentDJ and retry."
                 )
             }
-            let entries = ordered.map {
-                SetEntry(track: $0.1, artworkURL: $0.2, musicArtwork: $0.3, sourceClient: clientName)
-            }
-            session.replaceQueue(
-                entries: entries,
-                setTitle: setTitle ?? plData.response.playlist.title,
-                clientName: clientName
-            )
-            markPendingTransition(expectedSongID: entries.first?.track.id)
+            markPendingTransition(expectedSongID: session.entries.first?.track.id)
             setForcedState("playing", duration: 1.5)
             try await player.play()
             updateAppNapActivityInternal(isPlaying: true)
@@ -252,7 +253,7 @@ extension MusicKitMusicService {
             return CollectionPlayResponse(
                 status: snap,
                 collection: plData.response.playlist,
-                enqueued_count: entries.count
+                enqueued_count: session.entries.count
             )
 
         case .station:
@@ -266,7 +267,8 @@ extension MusicKitMusicService {
             session.replaceQueue(
                 entries: [stationEntry],
                 setTitle: setTitle ?? stationMeta.summary.title,
-                clientName: clientName
+                clientName: clientName,
+                shuffle: shuffle
             )
             clearPendingTransition()
             setForcedState("playing", duration: 1.5)
@@ -311,6 +313,7 @@ extension MusicKitMusicService {
 
         case .jump:
             try await requireActiveSubscription()
+            let previousIndex = session.currentIndex
             guard let targetID = entryIDs.first,
                   let jumped = session.jump(toIdentifier: targetID)
             else {
@@ -320,12 +323,14 @@ extension MusicKitMusicService {
                     hint: "Call queue_get first and pass a valid entry_id."
                 )
             }
+            clearEndOfTrackSleepTimerIfNeeded()
             let remainingStoreIDs = Array(session.entries[session.currentIndex..<session.entries.count])
                 .map(\.track.id)
                 .filter { Self.isValidCatalogStoreSongID($0) }
             guard !remainingStoreIDs.isEmpty,
                   await CatalogStoreQueueBridge.setStoreQueue(storeIDs: remainingStoreIDs)
             else {
+                session.restoreCurrentIndex(previousIndex)
                 throw AgentDJToolError(
                     code: .upstreamError,
                     message: "Unable to jump queue to track '\(jumped.track.title)'.",
@@ -334,7 +339,13 @@ extension MusicKitMusicService {
             }
             markPendingTransition(expectedSongID: jumped.track.id)
             setForcedState("playing", duration: 1.5)
-            try await player.play()
+            do {
+                try await player.play()
+            } catch {
+                clearPendingTransition()
+                session.restoreCurrentIndex(previousIndex)
+                throw error
+            }
             updateAppNapActivityInternal(isPlaying: true)
             affected = 1
 
@@ -390,7 +401,7 @@ extension MusicKitMusicService {
     public func playerSeek(seconds: Double) async throws -> PlayerStatusSnapshot {
         let auth = try requireAuthorizedStatus()
         let player = ApplicationMusicPlayer.shared
-        let state = describePlaybackStatusInternal(player.state.playbackStatus)
+        let state = effectivePlaybackStatus(player: player)
         guard state != "stopped" else {
             throw AgentDJToolError(
                 code: .invalidArguments,
@@ -402,8 +413,8 @@ extension MusicKitMusicService {
         let clamped = duration > 0 ? min(max(0, seconds), duration) : max(0, seconds)
         clearPendingTransition()
         player.playbackTime = clamped
-        if sleepTimerEndOfTrackSongID != nil, duration > 0 {
-            armSleepTimerCountdown(seconds: max(1.0, duration - clamped))
+        if sleepTimerEndOfTrackSongID != nil, duration > 0, state == "playing" {
+            armSleepTimerCountdownInternal(seconds: max(0.5, duration - clamped))
         }
         let snap = computeAuthorizedSnapshot(auth: auth)
         await syncNowPlaying(snapshot: snap)
@@ -419,7 +430,7 @@ extension MusicKitMusicService {
             cancelSleepTimerInternal()
             let totalSeconds = Double(minutes * 60)
             sleepTimerDeadline = Date().addingTimeInterval(totalSeconds)
-            armSleepTimerCountdown(seconds: totalSeconds)
+            armSleepTimerCountdownInternal(seconds: totalSeconds)
         case .endOfTrack:
             let snapNow = computeAuthorizedSnapshot(auth: auth)
             guard snapNow.state != "stopped", let track = snapNow.current_track else {
@@ -429,11 +440,18 @@ extension MusicKitMusicService {
                     hint: "Start playing a track first or specify minutes instead."
                 )
             }
+            guard track.kind != "station", track.duration_s > 0 else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "End-of-track sleep timer requires a song with a finite duration.",
+                    hint: "Pass minutes (for example {\"minutes\": 30}) when listening to a radio station."
+                )
+            }
             cancelSleepTimerInternal()
             sleepTimerEndOfTrackSongID = track.id
-            if track.duration_s > 0 {
-                let remaining = max(1.0, Double(track.duration_s) - snapNow.elapsed_s)
-                armSleepTimerCountdown(seconds: remaining)
+            if snapNow.state == "playing" {
+                let remaining = max(0.5, Double(track.duration_s) - snapNow.elapsed_s)
+                armSleepTimerCountdownInternal(seconds: remaining)
             }
         }
         let snap = computeAuthorizedSnapshot(auth: auth)
@@ -444,8 +462,9 @@ extension MusicKitMusicService {
     public func playerModes(shuffle: Bool?, repeatMode: RepeatModeOption?) async throws -> PlayerStatusSnapshot {
         let auth = try requireAuthorizedStatus()
         let player = ApplicationMusicPlayer.shared
-        if let shuffle {
-            player.state.shuffleMode = shuffle ? .songs : .off
+        player.state.shuffleMode = .off
+        if let shuffle, session.setShuffle(shuffle) {
+            await syncUpcomingQueueWithPlayer(player: player)
         }
         if let repeatMode {
             switch repeatMode {
@@ -470,7 +489,7 @@ extension MusicKitMusicService {
         return snap
     }
 
-    private func armSleepTimerCountdown(seconds: Double) {
+    func armSleepTimerCountdownInternal(seconds: Double) {
         sleepTimerTask?.cancel()
         sleepTimerTask = Task { [weak self] in
             let nanos = UInt64(max(0.2, seconds) * 1_000_000_000)
@@ -481,9 +500,29 @@ extension MusicKitMusicService {
     }
 
     private func fireSleepTimerPause() async {
+        let player = ApplicationMusicPlayer.shared
+        if let endSongID = sleepTimerEndOfTrackSongID, sleepTimerDeadline == nil {
+            let status = effectivePlaybackStatus(player: player)
+            if status == "paused" {
+                sleepTimerTask = nil
+                return
+            }
+            if status == "playing",
+               let current = session.currentEntry?.track,
+               current.id == endSongID,
+               current.duration_s > 0
+            {
+                let rem = Double(current.duration_s) - max(0, player.playbackTime)
+                if rem > 0.5 {
+                    armSleepTimerCountdownInternal(seconds: rem)
+                    return
+                }
+            }
+        }
+
         cancelSleepTimerInternal()
         setForcedState("paused", duration: 1.5)
-        ApplicationMusicPlayer.shared.pause()
+        player.pause()
         updateAppNapActivityInternal(isPlaying: false)
         let auth = MusicAuthorization.currentStatus
         if auth == .authorized {
@@ -568,22 +607,31 @@ extension MusicKitMusicService {
         )
     }
 
+    private nonisolated static func fetchOptionalFirstCatalogItem<Item>(
+        _ request: MusicCatalogResourceRequest<Item>
+    ) async throws -> Item? where Item: MusicItem & Decodable {
+        do {
+            return try await request.response().items.first
+        } catch let dataErr as MusicDataRequest.Error where dataErr.status == 404 || dataErr.status == 400 {
+            return nil
+        }
+    }
+
     private nonisolated static func fetchHydratedArtist(
         artistID: String?,
         artistName: String?,
         include: [ArtistIncludeSection],
         limit: Int
     ) async throws -> (response: ArtistDetailsResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)]) {
-        let baseArtist: Artist?
+        var baseArtist: Artist?
         if let artistID, !artistID.isEmpty {
             let req = MusicCatalogResourceRequest<Artist>(matching: \.id, equalTo: MusicItemID(artistID))
-            baseArtist = try? await req.response().items.first
-        } else if let artistName, !artistName.isEmpty {
+            baseArtist = try await fetchOptionalFirstCatalogItem(req)
+        }
+        if baseArtist == nil, let artistName, !artistName.isEmpty {
             var search = MusicCatalogSearchRequest(term: artistName, types: [Artist.self])
             search.limit = 1
             baseArtist = try await search.response().artists.first
-        } else {
-            baseArtist = nil
         }
 
         guard let foundArtist = baseArtist else {
@@ -669,7 +717,7 @@ extension MusicKitMusicService {
         albumID: String
     ) async throws -> (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)]) {
         let req = MusicCatalogResourceRequest<Album>(matching: \.id, equalTo: MusicItemID(albumID))
-        var foundAlbum: Album? = try? await req.response().items.first
+        var foundAlbum: Album? = try await fetchOptionalFirstCatalogItem(req)
         if foundAlbum == nil {
             foundAlbum = try await fetchEquivalentAlbum(foreignID: albumID)
         }
@@ -711,7 +759,7 @@ extension MusicKitMusicService {
         limit: Int
     ) async throws -> (response: PlaylistTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)]) {
         let req = MusicCatalogResourceRequest<Playlist>(matching: \.id, equalTo: MusicItemID(playlistID))
-        guard let basePlaylist = try? await req.response().items.first else {
+        guard let basePlaylist = try await fetchOptionalFirstCatalogItem(req) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Catalog playlist id '\(playlistID)' was not found.",
@@ -753,7 +801,7 @@ extension MusicKitMusicService {
         var resolvedGenre: Genre?
         if let genreID, !genreID.isEmpty {
             let genreReq = MusicCatalogResourceRequest<Genre>(matching: \.id, equalTo: MusicItemID(genreID))
-            resolvedGenre = try? await genreReq.response().items.first
+            resolvedGenre = try await fetchOptionalFirstCatalogItem(genreReq)
             if resolvedGenre == nil {
                 throw AgentDJToolError(
                     code: .notFound,
@@ -834,7 +882,7 @@ extension MusicKitMusicService {
         stationID: String
     ) async throws -> (summary: TrackSummary, artworkURL: URL?, musicArtwork: Artwork?) {
         let req = MusicCatalogResourceRequest<Station>(matching: \.id, equalTo: MusicItemID(stationID))
-        guard let station = try? await req.response().items.first else {
+        guard let station = try await fetchOptionalFirstCatalogItem(req) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Catalog station id '\(stationID)' was not found.",

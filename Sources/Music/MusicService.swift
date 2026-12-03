@@ -483,11 +483,13 @@ public actor FakeMusicService: MusicService {
                 session.stepNext(repeatAll: repeatModeValue == .all)
                 elapsed = 0
             }
+            if sleepEndOfTrack, let duration = session.currentEntry?.track.duration_s, duration > 0 {
+                sleepRemainingSeconds = max(1, Int(ceil(Double(duration) - elapsed)))
+            }
         }
-        if let rem = sleepRemainingSeconds {
+        if !sleepEndOfTrack, let rem = sleepRemainingSeconds {
             if seconds >= rem {
                 sleepRemainingSeconds = nil
-                sleepEndOfTrack = false
                 if playbackState == "playing" {
                     playbackState = "paused"
                 }
@@ -678,16 +680,19 @@ public actor FakeMusicService: MusicService {
         let wasStoppedOrEmpty = (playbackState == "stopped" || session.entries.isEmpty)
         switch position {
         case .now:
+            clearFakeEndOfTrackTimer()
             session.replaceQueue(entries: resolvedEntries, setTitle: setTitle, clientName: clientName)
             playbackState = "playing"
             elapsed = 0
         case .next:
+            if wasStoppedOrEmpty { clearFakeEndOfTrackTimer() }
             session.insertNext(entries: resolvedEntries, setTitle: setTitle, clientName: clientName)
             if wasStoppedOrEmpty {
                 playbackState = "playing"
                 elapsed = 0
             }
         case .end:
+            if wasStoppedOrEmpty { clearFakeEndOfTrackTimer() }
             session.appendEnd(entries: resolvedEntries, setTitle: setTitle, clientName: clientName)
             if wasStoppedOrEmpty {
                 playbackState = "playing"
@@ -732,9 +737,7 @@ public actor FakeMusicService: MusicService {
                 hint: "Call catalog_search with types=[\"\(kind.rawValue)\"] to get a valid id."
             )
         }
-        if let shuffle {
-            shuffleEnabled = shuffle
-        }
+        clearFakeEndOfTrackTimer()
 
         let entriesToPlay: [SetEntry]
         if kind == .station {
@@ -758,14 +761,16 @@ public actor FakeMusicService: MusicService {
         session.replaceQueue(
             entries: entriesToPlay,
             setTitle: setTitle ?? collection.title,
-            clientName: clientName
+            clientName: clientName,
+            shuffle: shuffle
         )
+        shuffleEnabled = session.isShuffleEnabled
         playbackState = "playing"
         elapsed = 0
         return CollectionPlayResponse(
             status: snapshot(),
             collection: collection,
-            enqueued_count: entriesToPlay.count
+            enqueued_count: session.entries.count
         )
     }
 
@@ -805,6 +810,7 @@ public actor FakeMusicService: MusicService {
                     hint: "Call queue_get first and pass a valid entry_id."
                 )
             }
+            clearFakeEndOfTrackTimer()
             playbackState = "playing"
             elapsed = 0
             affected = 1
@@ -877,11 +883,18 @@ public actor FakeMusicService: MusicService {
             sleepEndOfTrack = false
             session.clear()
         case .next:
+            clearFakeEndOfTrackTimer()
             session.stepNext(repeatAll: repeatModeValue == .all)
             elapsed = 0
         case .previous:
+            if elapsed <= 3.0 {
+                clearFakeEndOfTrackTimer()
+            }
             session.stepPrevious(elapsedBeforeSkip: elapsed, repeatAll: repeatModeValue == .all)
             elapsed = 0
+            if sleepEndOfTrack, let dur = session.currentEntry?.track.duration_s, dur > 0 {
+                sleepRemainingSeconds = dur
+            }
         }
         return snapshot()
     }
@@ -920,6 +933,13 @@ public actor FakeMusicService: MusicService {
                     hint: "Start playing a track first or specify minutes instead."
                 )
             }
+            guard current.track.kind != "station", current.track.duration_s > 0 else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "End-of-track sleep timer requires a song with a finite duration.",
+                    hint: "Pass minutes (for example {\"minutes\": 30}) when listening to a radio station."
+                )
+            }
             let remaining = max(1, current.track.duration_s - Int(elapsed.rounded(.down)))
             sleepRemainingSeconds = remaining
             sleepEndOfTrack = true
@@ -930,12 +950,20 @@ public actor FakeMusicService: MusicService {
     public func playerModes(shuffle: Bool?, repeatMode: RepeatModeOption?) async throws -> PlayerStatusSnapshot {
         try requireAuthorized()
         if let shuffle {
-            shuffleEnabled = shuffle
+            _ = session.setShuffle(shuffle)
+            shuffleEnabled = session.isShuffleEnabled
         }
         if let repeatMode {
             repeatModeValue = repeatMode
         }
         return snapshot()
+    }
+
+    private func clearFakeEndOfTrackTimer() {
+        if sleepEndOfTrack {
+            sleepEndOfTrack = false
+            sleepRemainingSeconds = nil
+        }
     }
 
     public func setTitle(_ title: String, clientName: String?) async throws -> PlayerStatusSnapshot {
@@ -966,7 +994,7 @@ public actor FakeMusicService: MusicService {
             queueCount: playbackState == "stopped" ? nil : session.count,
             upNextEntries: playbackState == "stopped" ? [] : session.upNextEntries,
             upNextDurationSeconds: playbackState == "stopped" ? 0 : session.upNextDurationSeconds,
-            shuffle: shuffleEnabled,
+            shuffle: session.isShuffleEnabled,
             repeatMode: repeatModeValue.rawValue,
             sleepTimerRemainingSeconds: sleepRemainingSeconds,
             sleepTimerEndOfTrack: sleepEndOfTrack
@@ -1015,7 +1043,7 @@ public actor FakeMusicService: MusicService {
             elapsed_s: elapsed,
             queue_position: playbackState == "stopped" ? nil : session.oneBasedPosition,
             queue_count: playbackState == "stopped" ? nil : session.count,
-            shuffle: shuffleEnabled,
+            shuffle: session.isShuffleEnabled,
             repeat_mode: repeatModeValue.rawValue,
             sleep_timer_remaining_s: sleepRemainingSeconds
         )

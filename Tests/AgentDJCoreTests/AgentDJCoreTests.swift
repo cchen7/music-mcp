@@ -584,4 +584,63 @@ final class AgentDJCoreTests: XCTestCase {
         XCTAssertEqual(afterClear.state, "stopped")
         XCTAssertNil(afterClear.current_track)
     }
+
+    func testManagedShuffleCanonicalRestoreAndEndOfTrackSleepTimerEdgeCases() async throws {
+        // 1. Canonical order restoration when shuffle is toggled on and back off
+        let tracks = (1...6).map { idx in
+            TrackSummary(id: "s-\(idx)", title: "Song \(idx)", artist: "Artist", album: "Album", duration_s: 200)
+        }
+        var session = SetSession(entries: tracks.map { SetEntry(track: $0) }, currentIndex: 0)
+        XCTAssertTrue(session.setShuffle(true))
+        XCTAssertEqual(session.currentEntry?.track.id, "s-1", "Current playing song must not change when enabling shuffle")
+        XCTAssertTrue(session.setShuffle(false))
+        XCTAssertEqual(session.upNextEntries.map(\.track.id), ["s-2", "s-3", "s-4", "s-5", "s-6"])
+
+        // 2. End-of-track sleep timer: pausing does not consume remaining time, manual skip clears timer, station rejected
+        let service = FakeMusicService()
+        _ = try await service.queuePlay(
+            songIDs: ["fake-song-001", "fake-song-002"],
+            position: .now,
+            setTitle: "定时边界测试",
+            clientName: nil
+        )
+        let armed = try await service.sleepTimer(command: .endOfTrack)
+        XCTAssertEqual(armed.sleep_timer_remaining_s, 337)
+
+        // Pause for 500 wall-clock seconds -> timer must stay armed and NOT pause/expire prematurely on resume
+        _ = try await service.playerControl(action: .pause)
+        await service.advanceSimulatedTime(seconds: 500)
+        let resumed = try await service.playerControl(action: .play)
+        XCTAssertEqual(resumed.state, "playing")
+        XCTAssertEqual(resumed.sleep_timer_remaining_s, 337)
+
+        // Manual skip to next song clears end_of_track timer so the new track plays uninterrupted
+        let skipped = try await service.playerControl(action: .next)
+        XCTAssertEqual(skipped.current_track?.id, "fake-song-002")
+        XCTAssertNil(skipped.sleep_timer_remaining_s)
+
+        // Re-arm end_of_track on song 2 (419s) and let it finish naturally -> pauses automatically
+        _ = try await service.sleepTimer(command: .endOfTrack)
+        await service.advanceSimulatedTime(seconds: 420)
+        let afterNaturalEnd = try await service.playerStatus()
+        XCTAssertEqual(afterNaturalEnd.state, "paused")
+        XCTAssertNil(afterNaturalEnd.sleep_timer_remaining_s)
+
+        // Station must reject end_of_track with INVALID_ARGUMENTS
+        _ = try await service.collectionPlay(
+            id: "fake-station-001",
+            kind: .station,
+            shuffle: nil,
+            setTitle: nil,
+            clientName: nil
+        )
+        let stationEndRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "sleep_timer", arguments: ["end_of_track": .bool(true)]),
+            service: service
+        )
+        XCTAssertEqual(stationEndRes.isError, true)
+        if case .text(let errTxt, _, _) = stationEndRes.content.first {
+            XCTAssertTrue(errTxt.contains("INVALID_ARGUMENTS"))
+        }
+    }
 }

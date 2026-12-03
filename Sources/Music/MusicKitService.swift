@@ -280,16 +280,20 @@ public actor MusicKitMusicService: MusicService {
 
         do {
             if shouldStartFresh {
-                let queuedViaStore = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: resolvedIDs)
+                clearEndOfTrackSleepTimerIfNeeded()
+                player.state.shuffleMode = .off
+                session.replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                let queuedStoreIDs = session.entries.map(\.track.id)
+                let queuedViaStore = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: queuedStoreIDs)
                 guard queuedViaStore else {
+                    session.clear()
                     throw AgentDJToolError(
                         code: .upstreamError,
                         message: "Catalog store queue bridge is unavailable on this macOS runtime.",
                         hint: "Restart AgentDJ and try again."
                     )
                 }
-                session.replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName)
-                markPendingTransition(expectedSongID: newEntries.first?.track.id)
+                markPendingTransition(expectedSongID: session.entries.first?.track.id)
                 setForcedState("playing", duration: 1.5)
                 try await player.play()
                 updateAppNapActivity(isPlaying: true)
@@ -382,31 +386,36 @@ public actor MusicKitMusicService: MusicService {
                 }
                 setForcedState("playing", duration: 1.5)
                 try await player.play()
+                resumeEndOfTrackCountdownIfNeeded(player: player)
             case .pause:
+                suspendEndOfTrackCountdownOnPause()
                 setForcedState("paused", duration: 1.5)
                 player.pause()
             case .next:
+                clearEndOfTrackSleepTimerIfNeeded()
                 let target = session.stepNext(repeatAll: repeatAll)
                 markPendingTransition(expectedSongID: target?.track.id)
                 do {
                     try await player.skipToNextEntry()
                 } catch {
                     clearPendingTransition()
-                    session.reconcileCurrentSongID(
-                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
-                    )
+                    session.restoreCurrentIndex(previousIndex)
                     throw error
                 }
             case .previous:
+                if elapsedBefore <= 3.0 {
+                    clearEndOfTrackSleepTimerIfNeeded()
+                }
                 let target = session.stepPrevious(elapsedBeforeSkip: elapsedBefore, repeatAll: repeatAll)
                 markPendingTransition(expectedSongID: target?.track.id)
                 do {
                     try await player.skipToPreviousEntry()
+                    if elapsedBefore > 3.0 {
+                        resumeEndOfTrackCountdownIfNeeded(player: player, overrideElapsed: 0)
+                    }
                 } catch {
                     clearPendingTransition()
-                    session.reconcileCurrentSongID(
-                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
-                    )
+                    session.restoreCurrentIndex(previousIndex)
                     throw error
                 }
             case .stop:
@@ -465,8 +474,8 @@ public actor MusicKitMusicService: MusicService {
         }
 
         let now = Date()
-        let shouldProbeSubscription = lastKnownCanPlayCatalog == nil
-            && (lastSubscriptionCheckAt == nil || now.timeIntervalSince(lastSubscriptionCheckAt!) >= 30)
+        let shouldProbeSubscription = (lastKnownCanPlayCatalog != true)
+            && (lastSubscriptionCheckAt == nil || now.timeIntervalSince(lastSubscriptionCheckAt!) >= 15)
         if shouldProbeSubscription {
             lastSubscriptionCheckAt = now
             if let sub = try? await MusicSubscription.current {
@@ -569,6 +578,35 @@ public actor MusicKitMusicService: MusicService {
         sleepTimerEndOfTrackSongID = nil
     }
 
+    func clearEndOfTrackSleepTimerIfNeeded() {
+        guard sleepTimerEndOfTrackSongID != nil else { return }
+        sleepTimerEndOfTrackSongID = nil
+        if sleepTimerDeadline == nil {
+            sleepTimerTask?.cancel()
+            sleepTimerTask = nil
+        }
+    }
+
+    func suspendEndOfTrackCountdownOnPause() {
+        guard sleepTimerEndOfTrackSongID != nil, sleepTimerDeadline == nil else { return }
+        sleepTimerTask?.cancel()
+        sleepTimerTask = nil
+    }
+
+    func resumeEndOfTrackCountdownIfNeeded(player: ApplicationMusicPlayer, overrideElapsed: Double? = nil) {
+        guard let endSongID = sleepTimerEndOfTrackSongID,
+              sleepTimerDeadline == nil,
+              let current = session.currentEntry?.track,
+              current.id == endSongID,
+              current.duration_s > 0
+        else {
+            return
+        }
+        let elapsed = overrideElapsed ?? max(0, player.playbackTime)
+        let rem = max(0.5, Double(current.duration_s) - elapsed)
+        armSleepTimerCountdownInternal(seconds: rem)
+    }
+
     func computeAuthorizedSnapshot(auth: MusicAuthorization.Status) -> PlayerStatusSnapshot {
         let player = ApplicationMusicPlayer.shared
         var state = effectivePlaybackStatus(player: player)
@@ -650,7 +688,7 @@ public actor MusicKitMusicService: MusicService {
             return Int(ceil(diff))
         }()
 
-        let shuffle = (player.state.shuffleMode == .songs)
+        let shuffle = session.isShuffleEnabled
         let repeatMode = describeRepeatMode(player.state.repeatMode)
 
         return PlayerStatusSnapshot(
