@@ -495,7 +495,7 @@ public struct InternalChannelClient: Sendable {
             throw InternalChannelError.connectionFailed("write failed")
         }
 
-        guard let replyData = readLine(fd: fd, maxBytes: 1_048_576),
+        guard let replyData = readLine(fd: fd, maxBytes: 16 * 1_048_576),
               let response = try? JSONDecoder().decode(IPCResponse.self, from: replyData)
         else {
             throw InternalChannelError.malformedResponse
@@ -629,9 +629,9 @@ private func makeSockAddrUn(path: String) throws -> sockaddr_un {
 
 private func readLine(fd: Int32, maxBytes: Int) -> Data? {
     var data = Data()
-    var byte: UInt8 = 0
-    while data.count < maxBytes {
-        let n = Darwin.read(fd, &byte, 1)
+    var chunk = [UInt8](repeating: 0, count: 16_384)
+    while data.count <= maxBytes {
+        let n = Darwin.read(fd, &chunk, chunk.count)
         if n == 0 {
             return data.isEmpty ? nil : data
         }
@@ -639,10 +639,19 @@ private func readLine(fd: Int32, maxBytes: Int) -> Data? {
             if errno == EINTR { continue }
             return nil
         }
-        if byte == 0x0A {
+        if let newlineIdx = chunk[0..<n].firstIndex(of: 0x0A) {
+            if data.count + newlineIdx > maxBytes {
+                return nil
+            }
+            if newlineIdx > 0 {
+                data.append(contentsOf: chunk[0..<newlineIdx])
+            }
             return data
         }
-        data.append(byte)
+        if data.count + n > maxBytes {
+            return nil
+        }
+        data.append(contentsOf: chunk[0..<n])
     }
     return nil
 }

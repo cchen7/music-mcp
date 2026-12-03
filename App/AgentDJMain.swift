@@ -9,32 +9,32 @@ private final class ResidentController: @unchecked Sendable {
     static let shared = ResidentController()
     private var server: InternalChannelServer?
     private(set) var activeService: (any MusicService)?
+    private var isFakeMode = false
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
+    private var terminationObserver: NSObjectProtocol?
+    private let shutdownLock = NSLock()
+    private var didStop = false
 
     func startIfNeeded(directoryURL: URL, useFakeMusic: Bool) throws {
         guard server == nil else { return }
-        let effectiveFake: Bool = {
-            #if DEBUG
-            let flagURL = directoryURL.appendingPathComponent("fake-music.flag")
-            let hadFlag = FileManager.default.fileExists(atPath: flagURL.path)
-            if hadFlag {
-                try? FileManager.default.removeItem(at: flagURL)
-            }
-            return useFakeMusic || hadFlag
-            #else
-            return false
-            #endif
-        }()
 
         let musicService: any MusicService
         #if DEBUG
+        let flagURL = directoryURL.appendingPathComponent("fake-music.flag")
+        let hadFlag = FileManager.default.fileExists(atPath: flagURL.path)
+        if hadFlag {
+            try? FileManager.default.removeItem(at: flagURL)
+        }
+        let effectiveFake = useFakeMusic || hadFlag
+        self.isFakeMode = effectiveFake
         if effectiveFake {
             musicService = FakeMusicService()
         } else {
             musicService = MusicKitMusicService()
         }
         #else
+        self.isFakeMode = false
         musicService = MusicKitMusicService()
         #endif
 
@@ -42,10 +42,7 @@ private final class ResidentController: @unchecked Sendable {
             directoryURL: directoryURL,
             service: musicService,
             onShutdownRequested: { [weak self] in
-                self?.stop()
-                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) {
-                    Foundation.exit(0)
-                }
+                self?.stopAndExitProcess()
             },
             onToolExecuted: {
                 DispatchQueue.main.async {
@@ -56,32 +53,82 @@ private final class ResidentController: @unchecked Sendable {
         try channelServer.start()
         self.server = channelServer
         self.activeService = musicService
-        installSignalHandlers()
+        installLifecycleHandlers(service: musicService)
     }
 
-    private func installSignalHandlers() {
+    private func installLifecycleHandlers(service: any MusicService) {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
         term.setEventHandler { [weak self] in
-            self?.stop()
-            Foundation.exit(0)
+            self?.stopAndExitProcess()
         }
         term.resume()
         self.sigtermSource = term
 
         let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         intr.setEventHandler { [weak self] in
-            self?.stop()
-            Foundation.exit(0)
+            self?.stopAndExitProcess()
         }
         intr.resume()
         self.sigintSource = intr
+
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stop()
+        }
+
+        if !isFakeMode {
+            DispatchQueue.main.async {
+                SystemNowPlayingCoordinator.shared.bind(service: service) {
+                    DispatchQueue.main.async {
+                        NotificationCenter.default.post(name: .agentDJDidExecuteTool, object: nil)
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopAndExitProcess() {
+        let svc = activeService
+        stop()
+        Task {
+            await svc?.shutdownPlayback()
+            Foundation.exit(0)
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(250)) {
+            Foundation.exit(0)
+        }
     }
 
     func stop() {
-        server?.stop()
+        shutdownLock.lock()
+        if didStop {
+            shutdownLock.unlock()
+            return
+        }
+        didStop = true
+        let currentServer = server
+        let fake = isFakeMode
         server = nil
+        shutdownLock.unlock()
+
+        currentServer?.stop()
+        if !fake {
+            MusicKitMusicService.stopSystemPlayerImmediately()
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    SystemNowPlayingCoordinator.shared.clearAndUnbind()
+                }
+            } else {
+                DispatchQueue.main.async {
+                    SystemNowPlayingCoordinator.shared.clearAndUnbind()
+                }
+            }
+        }
     }
 }
 

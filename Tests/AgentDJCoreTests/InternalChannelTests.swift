@@ -95,4 +95,54 @@ final class InternalChannelTests: XCTestCase {
         )
         XCTAssertEqual(res.isError, false)
     }
+
+    func testLargeCatalogSearchPayloadExceedingOneMegabyteRoundTripsOverSocket() async throws {
+        let dir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let largeSongs: [TrackSummary] = (1...25).map { idx in
+            TrackSummary(
+                id: "14226565\(String(format: "%02d", idx))",
+                kind: "song",
+                title: "夜色微风轻松爵士测试曲目第\(idx)首 · Quiet Nights of Quiet Stars Extended Live Recording",
+                artist: "Stan Getz, Astrud Gilberto, Antônio Carlos Jobim & João Gilberto Quartet",
+                album: "Getz/Gilberto Deluxe Remastered Collector Edition Vol. \(idx)",
+                duration_s: 320 + idx,
+                url: "https://music.apple.com/cn/album/%E5%A4%9C%E8%89%B2%E5%BE%AE%E9%A3%8E-%E8%BD%BB%E6%9D%BE%E7%88%B5%E5%A3%AB-\(idx)/1422655717?i=14226565\(String(format: "%02d", idx))",
+                playable: true,
+                explicit: false
+            )
+        }
+        let fakeService = FakeMusicService(tracks: largeSongs)
+        let server = try InternalChannelServer(directoryURL: dir, service: fakeService)
+        try server.start()
+        defer { server.stop() }
+
+        let client = InternalChannelClient(directoryURL: dir)
+        let queries = (1...10).map { Value.string("爵士查询\($0)") }
+        let result = try client.callTool(
+            params: CallTool.Parameters(
+                name: "catalog_search",
+                arguments: [
+                    "queries": .array(queries),
+                    "types": .array([
+                        .string("song"),
+                        .string("album"),
+                        .string("artist"),
+                        .string("playlist"),
+                        .string("station")
+                    ]),
+                    "limit_per_type": .int(25)
+                ]
+            ),
+            clientInfo: Client.Info(name: "LargePayloadClient", version: "1.0.0")
+        )
+        XCTAssertEqual(result.isError, false)
+        guard case .text(let json, _, _) = result.content.first else {
+            return XCTFail("Expected text JSON")
+        }
+        let decoded = try JSONDecoder().decode(CatalogSearchResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.results.count, 10)
+        XCTAssertEqual(decoded.results.first?.items.filter { $0.kind == "song" }.count, 25)
+    }
 }

@@ -114,14 +114,29 @@ public struct SetSession: Sendable {
         }
     }
 
-    public mutating func stepNext() {
-        guard !entries.isEmpty else { return }
-        currentIndex = (currentIndex + 1) % entries.count
+    @discardableResult
+    public mutating func stepNext(repeatAll: Bool = false) -> SetEntry? {
+        guard !entries.isEmpty else { return nil }
+        if currentIndex + 1 < entries.count {
+            currentIndex += 1
+        } else if repeatAll {
+            currentIndex = 0
+        }
+        return currentEntry
     }
 
-    public mutating func stepPrevious() {
-        guard !entries.isEmpty else { return }
-        currentIndex = (currentIndex - 1 + entries.count) % entries.count
+    @discardableResult
+    public mutating func stepPrevious(elapsedBeforeSkip: Double = 0, repeatAll: Bool = false) -> SetEntry? {
+        guard !entries.isEmpty else { return nil }
+        if elapsedBeforeSkip > 3.0 {
+            return currentEntry
+        }
+        if currentIndex > 0 {
+            currentIndex -= 1
+        } else if repeatAll {
+            currentIndex = entries.count - 1
+        }
+        return currentEntry
     }
 
     public mutating func clear() {

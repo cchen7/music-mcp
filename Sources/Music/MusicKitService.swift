@@ -133,8 +133,24 @@ public actor MusicKitMusicService: MusicService {
     private var cachedSongsByID: [String: CachedSong] = [:]
     private var cachedSongOrder: [String] = []
     private var lastKnownCanPlayCatalog: Bool?
+    private var lastSubscriptionCheckAt: Date?
+    private var pendingExpectedSongID: String?
+    private var pendingTransitionUntil: Date?
 
     public init() {}
+
+    public nonisolated static func isValidCatalogStoreSongID(_ id: String) -> Bool {
+        !id.isEmpty && id.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    public nonisolated static func stopSystemPlayerImmediately() {
+        ApplicationMusicPlayer.shared.stop()
+    }
+
+    public func invalidateSubscriptionCache() {
+        lastKnownCanPlayCatalog = nil
+        lastSubscriptionCheckAt = nil
+    }
 
     @MainActor
     public static func requestAuthorizationInteractively() async -> MusicAuthorization.Status {
@@ -220,6 +236,7 @@ public actor MusicKitMusicService: MusicService {
             let sub = try await MusicSubscription.current
             canPlay = sub.canPlayCatalogContent
             lastKnownCanPlayCatalog = canPlay
+            lastSubscriptionCheckAt = Date()
         } catch {
             throw AgentDJToolError(
                 code: .upstreamError,
@@ -249,7 +266,8 @@ public actor MusicKitMusicService: MusicService {
         let player = ApplicationMusicPlayer.shared
         let currentStatus = describePlaybackStatus(player.state.playbackStatus)
         let shouldStartFresh = (position == .now)
-            || (currentStatus == "stopped" && session.entries.isEmpty && player.queue.currentEntry == nil)
+            || (currentStatus == "stopped")
+            || session.entries.isEmpty
 
         do {
             if shouldStartFresh {
@@ -262,6 +280,7 @@ public actor MusicKitMusicService: MusicService {
                     )
                 }
                 session.replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                markPendingTransition(expectedSongID: newEntries.first?.track.id)
                 try await player.play()
                 updateAppNapActivity(isPlaying: true)
             } else {
@@ -319,7 +338,9 @@ public actor MusicKitMusicService: MusicService {
             )
         }
 
-        return computeAuthorizedSnapshot(auth: auth)
+        let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
+        return snap
     }
 
     public func playerControl(action: PlaybackAction) async throws -> PlayerStatusSnapshot {
@@ -333,11 +354,15 @@ public actor MusicKitMusicService: MusicService {
         }
 
         let player = ApplicationMusicPlayer.shared
+        let repeatAll = (player.state.repeatMode == .all)
+        let elapsedBefore = max(0, player.playbackTime)
+        let previousIndex = session.currentIndex
         do {
             switch action {
             case .play:
                 let sub = try await MusicSubscription.current
                 lastKnownCanPlayCatalog = sub.canPlayCatalogContent
+                lastSubscriptionCheckAt = Date()
                 guard sub.canPlayCatalogContent else {
                     throw AgentDJToolError(
                         code: .noSubscription,
@@ -349,14 +374,34 @@ public actor MusicKitMusicService: MusicService {
             case .pause:
                 player.pause()
             case .next:
-                try await player.skipToNextEntry()
-                session.stepNext()
+                let target = session.stepNext(repeatAll: repeatAll)
+                markPendingTransition(expectedSongID: target?.track.id)
+                do {
+                    try await player.skipToNextEntry()
+                } catch {
+                    clearPendingTransition()
+                    session.reconcileCurrentSongID(
+                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
+                    )
+                    throw error
+                }
             case .previous:
-                try await player.skipToPreviousEntry()
-                session.stepPrevious()
+                let target = session.stepPrevious(elapsedBeforeSkip: elapsedBefore, repeatAll: repeatAll)
+                markPendingTransition(expectedSongID: target?.track.id)
+                do {
+                    try await player.skipToPreviousEntry()
+                } catch {
+                    clearPendingTransition()
+                    session.reconcileCurrentSongID(
+                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
+                    )
+                    throw error
+                }
             case .stop:
+                clearPendingTransition()
                 player.stop()
                 session.clear()
+                updateAppNapActivity(isPlaying: false)
             }
         } catch let toolErr as AgentDJToolError {
             throw toolErr
@@ -368,7 +413,19 @@ public actor MusicKitMusicService: MusicService {
             )
         }
 
-        return computeAuthorizedSnapshot(auth: auth)
+        let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
+        return snap
+    }
+
+    public func shutdownPlayback() async {
+        clearPendingTransition()
+        session.clear()
+        updateAppNapActivity(isPlaying: false)
+        ApplicationMusicPlayer.shared.stop()
+        await MainActor.run {
+            SystemNowPlayingCoordinator.shared.clearAndUnbind()
+        }
     }
 
     public func uiState() async -> ResidentUIState {
@@ -391,13 +448,18 @@ public actor MusicKitMusicService: MusicService {
             )
         }
 
-        if lastKnownCanPlayCatalog == nil {
+        let now = Date()
+        let shouldProbeSubscription = lastKnownCanPlayCatalog == nil
+            && (lastSubscriptionCheckAt == nil || now.timeIntervalSince(lastSubscriptionCheckAt!) >= 30)
+        if shouldProbeSubscription {
+            lastSubscriptionCheckAt = now
             if let sub = try? await MusicSubscription.current {
                 lastKnownCanPlayCatalog = sub.canPlayCatalogContent
             }
         }
 
         let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
         let artworkURL = session.currentEntry?.artworkURL
             ?? extractEntryArtworkURL(ApplicationMusicPlayer.shared.queue.currentEntry)
 
@@ -445,6 +507,22 @@ public actor MusicKitMusicService: MusicService {
     }
     #endif
 
+    private func markPendingTransition(expectedSongID: String?) {
+        pendingExpectedSongID = expectedSongID
+        pendingTransitionUntil = expectedSongID == nil ? nil : Date().addingTimeInterval(1.5)
+    }
+
+    private func clearPendingTransition() {
+        pendingExpectedSongID = nil
+        pendingTransitionUntil = nil
+    }
+
+    private func syncNowPlaying(snapshot: PlayerStatusSnapshot) async {
+        await MainActor.run {
+            SystemNowPlayingCoordinator.shared.sync(snapshot: snapshot)
+        }
+    }
+
     private func computeAuthorizedSnapshot(auth: MusicAuthorization.Status) -> PlayerStatusSnapshot {
         let player = ApplicationMusicPlayer.shared
         let state = describePlaybackStatus(player.state.playbackStatus)
@@ -452,24 +530,46 @@ public actor MusicKitMusicService: MusicService {
         updateAppNapActivity(isPlaying: state == "playing")
 
         let liveEntry = player.queue.currentEntry
-        let liveMapped = mapEntry(liveEntry)
+        let liveSong = mapHydratedSongEntry(liveEntry)
         let liveArtwork = extractEntryArtworkURL(liveEntry)
-        if let liveID = liveMapped?.id, state != "stopped" {
+
+        let inTransitionGrace: Bool = {
+            guard let until = pendingTransitionUntil, Date() < until else {
+                clearPendingTransition()
+                return false
+            }
+            if let expected = pendingExpectedSongID, liveSong?.id == expected {
+                clearPendingTransition()
+                return false
+            }
+            return true
+        }()
+
+        if let liveID = liveSong?.id, state != "stopped", !inTransitionGrace {
             session.reconcileCurrentSongID(liveID, fallbackArtworkURL: liveArtwork)
         }
 
         let currentTrack: TrackSummary?
         if state == "stopped" {
             currentTrack = nil
-        } else if let liveMapped, !liveMapped.title.isEmpty {
-            if let sessionTrack = session.currentEntry?.track, sessionTrack.id == liveMapped.id {
+        } else if inTransitionGrace, let expectedTrack = session.currentEntry?.track {
+            currentTrack = expectedTrack
+        } else if let liveSong {
+            if let sessionTrack = session.currentEntry?.track, sessionTrack.id == liveSong.id {
                 currentTrack = sessionTrack
             } else {
-                currentTrack = liveMapped
+                currentTrack = liveSong
             }
+        } else if let sessionTrack = session.currentEntry?.track {
+            currentTrack = sessionTrack
         } else {
-            currentTrack = session.currentEntry?.track
+            currentTrack = mapFallbackEntry(liveEntry)
         }
+
+        let artworkURLString: String? = {
+            guard state != "stopped" else { return nil }
+            return (session.currentEntry?.artworkURL ?? liveArtwork)?.absoluteString
+        }()
 
         let shuffle = (player.state.shuffleMode == .songs)
         let repeatMode = describeRepeatMode(player.state.repeatMode)
@@ -479,7 +579,8 @@ public actor MusicKitMusicService: MusicService {
             authorization_status: describeAuth(auth),
             set_title: state == "stopped" ? nil : session.title,
             current_track: currentTrack,
-            elapsed_s: state == "stopped" ? 0 : elapsed,
+            artwork_url: artworkURLString,
+            elapsed_s: state == "stopped" ? 0 : (inTransitionGrace ? 0 : elapsed),
             queue_position: state == "stopped" ? nil : session.oneBasedPosition,
             queue_count: state == "stopped" ? nil : session.count,
             shuffle: shuffle,
@@ -500,15 +601,16 @@ public actor MusicKitMusicService: MusicService {
     }
 
     private func resolveCatalogSongs(songIDs: [String]) async throws -> [CachedSong] {
-        let uncachedIDs = Array(
+        let uncachedNumericIDs = Array(
             Set(songIDs.filter { id in
+                guard Self.isValidCatalogStoreSongID(id) else { return false }
                 guard let cached = cachedSongsByID[id] else { return true }
                 return !cached.summary.playable
             })
         )
 
-        if !uncachedIDs.isEmpty {
-            let fetched = try await Self.fetchCatalogSongsBatch(ids: uncachedIDs)
+        if !uncachedNumericIDs.isEmpty {
+            let fetched = try await Self.fetchCatalogSongsBatch(ids: uncachedNumericIDs)
             for (id, summary, artURL) in fetched {
                 cacheSong(id: id, summary: summary, artworkURL: artURL)
             }
@@ -516,6 +618,13 @@ public actor MusicKitMusicService: MusicService {
 
         var ordered: [CachedSong] = []
         for requestedID in songIDs {
+            guard Self.isValidCatalogStoreSongID(requestedID) else {
+                throw AgentDJToolError(
+                    code: .notFound,
+                    message: "Catalog song id '\(requestedID)' was not found.",
+                    hint: "Call catalog_search first and pass valid numeric song IDs to queue_play."
+                )
+            }
             if let hit = cachedSongsByID[requestedID], hit.summary.playable {
                 ordered.append(hit)
                 continue
@@ -658,19 +767,47 @@ public actor MusicKitMusicService: MusicService {
     private nonisolated static func fetchCatalogSongsBatch(
         ids: [String]
     ) async throws -> [(String, TrackSummary, URL?)] {
+        let validIDs = ids.filter { isValidCatalogStoreSongID($0) }
+        guard !validIDs.isEmpty else { return [] }
+
         var collected: [(String, TrackSummary, URL?)] = []
         let chunkSize = 25
         var start = 0
-        while start < ids.count {
-            let slice = Array(ids[start..<min(start + chunkSize, ids.count)])
+        while start < validIDs.count {
+            let slice = Array(validIDs[start..<min(start + chunkSize, validIDs.count)])
             start += chunkSize
             let musicIDs = slice.map { MusicItemID($0) }
             let request = MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: musicIDs)
-            let response = try await request.response()
-            for song in response.items {
-                let summary = mapSong(song)
-                let art = song.artwork?.url(width: 224, height: 224)
-                collected.append((summary.id, summary, art))
+            do {
+                let response = try await request.response()
+                for song in response.items {
+                    let summary = mapSong(song)
+                    let art = song.artwork?.url(width: 224, height: 224)
+                    collected.append((summary.id, summary, art))
+                }
+            } catch let dataError as MusicDataRequest.Error {
+                if dataError.status == 404 {
+                    continue
+                }
+                if dataError.status == 400, slice.count > 1 {
+                    for singleID in slice {
+                        let singleReq = MusicCatalogResourceRequest<Song>(
+                            matching: \.id,
+                            equalTo: MusicItemID(singleID)
+                        )
+                        if let singleResp = try? await singleReq.response(),
+                           let song = singleResp.items.first
+                        {
+                            let summary = mapSong(song)
+                            collected.append((summary.id, summary, song.artwork?.url(width: 224, height: 224)))
+                        }
+                    }
+                    continue
+                }
+                if dataError.status == 400 {
+                    continue
+                }
+                throw dataError
             }
         }
         return collected
@@ -748,34 +885,26 @@ public actor MusicKitMusicService: MusicService {
         }
     }
 
-    private func mapEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
-        guard let entry else { return nil }
-        switch entry.item {
-        case .song(let song):
-            return TrackSummary(
-                id: song.id.rawValue,
-                kind: "song",
-                title: song.title,
-                artist: song.artistName,
-                album: song.albumTitle ?? "",
-                duration_s: Int((song.duration ?? 0).rounded()),
-                url: song.url?.absoluteString,
-                playable: song.playParameters != nil,
-                explicit: song.contentRating == .explicit
-            )
-        default:
-            return TrackSummary(
-                id: entry.id,
-                kind: "entry",
-                title: entry.title,
-                artist: entry.subtitle ?? "",
-                album: "",
-                duration_s: 0,
-                url: nil,
-                playable: true,
-                explicit: false
-            )
+    private func mapHydratedSongEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
+        guard let entry, case .some(.song(let song)) = entry.item else {
+            return nil
         }
+        return Self.mapSong(song)
+    }
+
+    private func mapFallbackEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
+        guard let entry, !entry.title.isEmpty else { return nil }
+        return TrackSummary(
+            id: entry.id,
+            kind: "song",
+            title: entry.title,
+            artist: entry.subtitle ?? "",
+            album: "",
+            duration_s: 0,
+            url: nil,
+            playable: true,
+            explicit: false
+        )
     }
 
     private func describeAuth(_ status: MusicAuthorization.Status) -> String {

@@ -67,6 +67,7 @@ final class MenuBarPanelModel: ObservableObject {
     private var onQuit: (() -> Void)?
     private var cancellables: Set<AnyCancellable> = []
     private var pollTimer: Timer?
+    private var isPanelVisible = false
 
     private init() {
         let initialAuth: String = {
@@ -95,7 +96,7 @@ final class MenuBarPanelModel: ObservableObject {
     }
 
     var menuBarIconState: MenuBarIconVisualState {
-        if uiState.authorizationStatus != "authorized" || uiState.canPlayCatalog == false {
+        if uiState.authorizationStatus != "authorized" {
             return .attention
         }
         return uiState.playbackState == "playing" ? .playing : .idle
@@ -115,7 +116,7 @@ final class MenuBarPanelModel: ObservableObject {
         self.service = service
         self.onQuit = onQuit
         cancellables.removeAll()
-        pollTimer?.invalidate()
+        stopPollTimer()
 
         NotificationCenter.default.publisher(for: .agentDJDidExecuteTool)
             .receive(on: RunLoop.main)
@@ -131,14 +132,24 @@ final class MenuBarPanelModel: ObservableObject {
             }
             .store(in: &cancellables)
 
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.refresh()
-            }
-        }
-
         refreshNow()
+    }
+
+    func setPanelVisible(_ visible: Bool) {
+        isPanelVisible = visible
+        updatePollTimerState()
+        if visible {
+            refreshNow()
+        }
+    }
+
+    func recheckStatus() {
+        Task {
+            if let mk = service as? MusicKitMusicService {
+                await mk.invalidateSubscriptionCache()
+            }
+            await refresh()
+        }
     }
 
     func refreshNow() {
@@ -156,6 +167,7 @@ final class MenuBarPanelModel: ObservableObject {
         if latest.authorizationStatus == "authorized", lastErrorText != nil, latest.playbackState == "playing" {
             lastErrorText = nil
         }
+        updatePollTimerState()
     }
 
     func requestAppleMusicAccess() {
@@ -165,6 +177,9 @@ final class MenuBarPanelModel: ObservableObject {
         NSApplication.shared.activate(ignoringOtherApps: true)
         Task {
             _ = await MusicKitMusicService.requestAuthorizationInteractively()
+            if let mk = service as? MusicKitMusicService {
+                await mk.invalidateSubscriptionCache()
+            }
             await refresh()
             isBusy = false
         }
@@ -227,14 +242,33 @@ final class MenuBarPanelModel: ObservableObject {
     }
 
     func quitApp() {
-        pollTimer?.invalidate()
-        pollTimer = nil
+        stopPollTimer()
         let activeService = service
         let finishQuit = onQuit
         Task {
-            _ = try? await activeService?.playerControl(action: .stop)
+            await activeService?.shutdownPlayback()
             finishQuit?()
         }
+    }
+
+    private func updatePollTimerState() {
+        let needsPolling = isPanelVisible || uiState.playbackState == "playing"
+        if needsPolling {
+            guard pollTimer == nil else { return }
+            pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    await self.refresh()
+                }
+            }
+        } else {
+            stopPollTimer()
+        }
+    }
+
+    private func stopPollTimer() {
+        pollTimer?.invalidate()
+        pollTimer = nil
     }
 }
 
@@ -340,7 +374,10 @@ struct MenuBarPanelView: View {
         }
         .frame(width: 360)
         .onAppear {
-            model.refreshNow()
+            model.setPanelVisible(true)
+        }
+        .onDisappear {
+            model.setPanelVisible(false)
         }
     }
 
@@ -420,7 +457,7 @@ struct MenuBarPanelView: View {
                 .buttonStyle(.borderedProminent)
 
                 Button("重新检查") {
-                    model.refreshNow()
+                    model.recheckStatus()
                 }
                 .buttonStyle(.bordered)
             }

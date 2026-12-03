@@ -77,6 +77,7 @@ public struct PlayerStatusSnapshot: Codable, Hashable, Sendable {
     public let authorization_status: String
     public let set_title: String?
     public let current_track: TrackSummary?
+    public let artwork_url: String?
     public let elapsed_s: Double
     public let queue_position: Int?
     public let queue_count: Int?
@@ -89,6 +90,7 @@ public struct PlayerStatusSnapshot: Codable, Hashable, Sendable {
         authorization_status: String,
         set_title: String?,
         current_track: TrackSummary?,
+        artwork_url: String? = nil,
         elapsed_s: Double,
         queue_position: Int? = nil,
         queue_count: Int? = nil,
@@ -100,6 +102,7 @@ public struct PlayerStatusSnapshot: Codable, Hashable, Sendable {
         self.authorization_status = authorization_status
         self.set_title = set_title
         self.current_track = current_track
+        self.artwork_url = artwork_url
         self.elapsed_s = elapsed_s
         self.queue_position = queue_position
         self.queue_count = queue_count
@@ -169,6 +172,7 @@ public protocol MusicService: Sendable {
     func playerStatus() async throws -> PlayerStatusSnapshot
     func playerControl(action: PlaybackAction) async throws -> PlayerStatusSnapshot
     func uiState() async -> ResidentUIState
+    func shutdownPlayback() async
 }
 
 public struct UnconfiguredMusicService: MusicService {
@@ -231,6 +235,8 @@ public struct UnconfiguredMusicService: MusicService {
             sleepTimerRemainingSeconds: nil
         )
     }
+
+    public func shutdownPlayback() async {}
 }
 
 #if DEBUG
@@ -453,14 +459,21 @@ public actor FakeMusicService: MusicService {
         case .stop:
             playbackState = "stopped"
             elapsed = 0
+            session.clear()
         case .next:
-            session.stepNext()
+            session.stepNext(repeatAll: false)
             elapsed = 0
         case .previous:
-            session.stepPrevious()
+            session.stepPrevious(elapsedBeforeSkip: elapsed, repeatAll: false)
             elapsed = 0
         }
         return snapshot()
+    }
+
+    public func shutdownPlayback() async {
+        playbackState = "stopped"
+        elapsed = 0
+        session.clear()
     }
 
     public func uiState() async -> ResidentUIState {

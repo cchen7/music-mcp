@@ -312,5 +312,52 @@ final class AgentDJCoreTests: XCTestCase {
         if case .text(let txt, _, _) = badTitleRes.content.first {
             XCTAssertTrue(txt.contains("INVALID_ARGUMENTS"))
         }
+
+        // 4. Stopping playback then calling queue_play(position='end') restarts playback cleanly
+        _ = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "player_control", arguments: ["action": .string("stop")]),
+            service: service
+        )
+        let resumeOnEnd = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "queue_play",
+                arguments: [
+                    "song_ids": .array([.string("fake-song-002")]),
+                    "position": .string("end"),
+                    "set_title": .string("停止后恢复")
+                ]
+            ),
+            service: service
+        )
+        XCTAssertEqual(resumeOnEnd.isError, false)
+        if case .text(let resumeJSON, _, _) = resumeOnEnd.content.first {
+            let resumeDecoded = try JSONDecoder().decode(QueuePlayResponse.self, from: Data(resumeJSON.utf8))
+            XCTAssertEqual(resumeDecoded.status.state, "playing")
+            XCTAssertEqual(resumeDecoded.status.current_track?.id, "fake-song-002")
+        }
+    }
+
+    func testSetSessionBoundaryAndStoreSongIDValidation() {
+        XCTAssertTrue(MusicKitMusicService.isValidCatalogStoreSongID("1422656591"))
+        XCTAssertFalse(MusicKitMusicService.isValidCatalogStoreSongID(""))
+        XCTAssertFalse(MusicKitMusicService.isValidCatalogStoreSongID("i.localLibraryID"))
+        XCTAssertFalse(MusicKitMusicService.isValidCatalogStoreSongID("123/../../bad"))
+
+        let t1 = TrackSummary(id: "1", title: "One", artist: "A", album: "B", duration_s: 100)
+        let t2 = TrackSummary(id: "2", title: "Two", artist: "A", album: "B", duration_s: 100)
+        var session = SetSession(entries: [SetEntry(track: t1), SetEntry(track: t2)], currentIndex: 0)
+
+        // At index 0 with repeatAll=false, stepPrevious stays at index 0 rather than wrapping to tail
+        XCTAssertEqual(session.stepPrevious(elapsedBeforeSkip: 0, repeatAll: false)?.track.id, "1")
+        XCTAssertEqual(session.currentIndex, 0)
+
+        // Advance to index 1; when elapsed > 3s, stepPrevious restarts current song rather than stepping back
+        XCTAssertEqual(session.stepNext(repeatAll: false)?.track.id, "2")
+        XCTAssertEqual(session.stepPrevious(elapsedBeforeSkip: 12.0, repeatAll: false)?.track.id, "2")
+        XCTAssertEqual(session.currentIndex, 1)
+
+        // At tail with repeatAll=false, stepNext clamps at tail; with repeatAll=true it wraps to 0
+        XCTAssertEqual(session.stepNext(repeatAll: false)?.track.id, "2")
+        XCTAssertEqual(session.stepNext(repeatAll: true)?.track.id, "1")
     }
 }
