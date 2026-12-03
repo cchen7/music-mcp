@@ -88,50 +88,128 @@ def main() -> int:
         # 2. tools/list -> must NOT launch resident instance (F-ARCH-03)
         tools_res = rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = {t["name"]: t for t in tools_res["result"]["tools"]}
-        assert set(tools.keys()) == {"player_status", "player_control"}, tools
+        assert set(tools.keys()) == {
+            "catalog_search",
+            "queue_play",
+            "player_status",
+            "player_control",
+        }, tools
+        assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
+        assert tools["catalog_search"]["annotations"]["destructiveHint"] is False
+        assert tools["queue_play"]["annotations"]["readOnlyHint"] is False
+        assert tools["queue_play"]["annotations"]["destructiveHint"] is False
         assert tools["player_status"]["annotations"]["readOnlyHint"] is True
         assert tools["player_control"]["annotations"]["readOnlyHint"] is False
         assert tools["player_control"]["annotations"]["destructiveHint"] is False
         assert not state_file.exists(), "F-ARCH-03 violated: resident started during tools/list"
 
-        # 3. tools/call -> auto-launches resident instance and executes over authenticated socket (F-ARCH-04/05)
-        call_res = rpc(
+        # 3. catalog_search -> auto-launches resident instance and returns concise song IDs
+        search_res = rpc(
             proc,
             {
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "tools/call",
-                "params": {"name": "player_control", "arguments": {"action": "play"}},
+                "params": {
+                    "name": "catalog_search",
+                    "arguments": {"queries": ["轻松爵士"], "types": ["song"], "limit_per_type": 2},
+                },
             },
         )
-        if call_res["result"].get("isError") is not False:
+        assert search_res["result"].get("isError") is False, search_res
+        search_payload = json.loads(search_res["result"]["content"][0]["text"])
+        song_ids = [item["id"] for item in search_payload["results"][0]["items"]]
+        assert len(song_ids) == 2, search_payload
+        assert state_file.is_file(), "Expected resident state.json after first tools/call"
+
+        # 4. queue_play -> enqueues returned song_ids, sets set_title, starts playing
+        play_res = rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "queue_play",
+                    "arguments": {
+                        "song_ids": song_ids,
+                        "position": "now",
+                        "set_title": "轻松爵士",
+                    },
+                },
+            },
+        )
+        if play_res["result"].get("isError") is not False:
             if proc.stdin:
                 proc.stdin.close()
                 proc.stdin = None
             err_out = proc.stderr.read() if proc.stderr else ""
-            raise AssertionError(f"tools/call failed: {call_res} | stderr={err_out}")
-        text_payload = json.loads(call_res["result"]["content"][0]["text"])
-        assert text_payload["state"] == "playing", text_payload
-        assert state_file.is_file(), "Expected resident state.json after tools/call"
+            raise AssertionError(f"queue_play failed: {play_res} | stderr={err_out}")
+        play_payload = json.loads(play_res["result"]["content"][0]["text"])
+        assert play_payload["status"]["state"] == "playing", play_payload
+        assert play_payload["status"]["set_title"] == "轻松爵士", play_payload
+        assert play_payload["enqueued_count"] == 2, play_payload
 
         state = json.loads(state_file.read_text(encoding="utf-8"))
         resident_pid = int(state["pid"])
         sock_path = state["socketPath"]
 
-        # 4. Verify unauthenticated connection to socket is rejected (F-SEC-02)
+        # 5. Verify unauthenticated connection to socket is rejected (F-SEC-02)
         unauth = send_ipc(sock_path, {"token": "invalid", "kind": "ping"})
         assert unauth["ok"] is False and unauth["errorCode"] == "UNAUTHORIZED", unauth
 
-        # 5. Close bridge stdin -> bridge exits, resident stays alive (F-ARCH-06)
+        # 6. Close bridge stdin -> bridge exits, resident stays alive and keeps playing (F-ARCH-06 & F-PLAY-02)
         proc.stdin.close()
         proc.stdin = None
         proc.wait(timeout=5)
         time.sleep(0.1)
         os.kill(resident_pid, 0)  # raises OSError if resident died
 
-        # 6. Verify clientInfo was recorded on resident and shut down test resident cleanly
+        # 7. Connect a second short-lived bridge (simulating a second AI client) and verify playback persisted
+        proc2 = subprocess.Popen(
+            [str(APP_BIN), "--stdio", "--fake-music", "--ipc-name", ipc_name],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 10,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "antigravity-client", "version": "1.0.0"},
+                    },
+                },
+            )
+            proc2.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+            proc2.stdin.flush()
+            status_res = rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 11,
+                    "method": "tools/call",
+                    "params": {"name": "player_status", "arguments": {}},
+                },
+            )
+            status_payload = json.loads(status_res["result"]["content"][0]["text"])
+            assert status_payload["state"] == "playing", status_payload
+            assert status_payload["set_title"] == "轻松爵士", status_payload
+            assert status_payload["queue_position"] == 1 and status_payload["queue_count"] == 2, status_payload
+        finally:
+            if proc2.stdin:
+                proc2.stdin.close()
+            proc2.wait(timeout=5)
+
+        # 8. Verify clientInfo was recorded on resident and shut down test resident cleanly
         hs = send_ipc(sock_path, {"token": state["token"], "kind": "recent_handshakes"})
-        assert hs["ok"] is True and hs["handshakes"][-1]["clientName"] == "smoke-test", hs
+        assert hs["ok"] is True and hs["handshakes"][-1]["clientName"] == "antigravity-client", hs
         send_ipc(sock_path, {"token": state["token"], "kind": "shutdown"})
     finally:
         if proc.stdin:
