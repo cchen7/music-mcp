@@ -83,11 +83,22 @@ public enum MCPServerFactory {
         return server
     }
 
+    public static func runStdioWithHandler(
+        callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result
+    ) async throws {
+        let recorder = ClientHandshakeRecorder()
+        let server = await makeServer(recorder: recorder, callHandler: callHandler)
+        let transport = StdioTransport()
+        try await server.start(transport: transport) { clientInfo, _ in
+            await recorder.record(clientInfo)
+        }
+        await server.waitUntilCompleted()
+    }
+
     public static func runStdio(
         serviceProvider: @escaping @Sendable (Client.Info?) async throws -> any MusicService
     ) async throws {
-        let recorder = ClientHandshakeRecorder()
-        let server = await makeServer(recorder: recorder) { params, clientInfo in
+        try await runStdioWithHandler { params, clientInfo in
             do {
                 let service = try await serviceProvider(clientInfo)
                 return await ToolDispatcher.execute(params: params, service: service)
@@ -101,10 +112,5 @@ public enum MCPServerFactory {
                 ).toCallToolResult()
             }
         }
-        let transport = StdioTransport()
-        try await server.start(transport: transport) { clientInfo, _ in
-            await recorder.record(clientInfo)
-        }
-        await server.waitUntilCompleted()
     }
 }
