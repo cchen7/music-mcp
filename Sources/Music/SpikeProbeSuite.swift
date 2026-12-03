@@ -70,10 +70,12 @@ public enum SpikeProbeSuite {
             var chartOutcome = "not_run (authorization=\(auth); requires H2/H3 MusicKit App Service + user auth)"
             if auth == .authorized {
                 do {
-                    var req = MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Song.self])
+                    var req = MusicCatalogChartsRequest(kinds: [.mostPlayed], types: [Song.self, Album.self, Playlist.self])
                     req.limit = 5
                     let res = try await req.response()
-                    chartOutcome = "songCharts=\(res.songCharts.count), topCount=\(res.songCharts.first?.items.count ?? 0)"
+                    let songs = res.songCharts.first?.items ?? []
+                    let samples = songs.prefix(3).map { "\($0.id.rawValue):\($0.title) - \($0.artistName)" }.joined(separator: " | ")
+                    chartOutcome = "songCharts=\(res.songCharts.count)(items=\(songs.count)), albumCharts=\(res.albumCharts.count), playlistCharts=\(res.playlistCharts.count), public_samples=[\(samples)]"
                 } catch {
                     chartOutcome = "error: \(error)"
                 }
@@ -87,6 +89,7 @@ public enum SpikeProbeSuite {
             let auth = MusicAuthorization.currentStatus
             let compileContract = verifyHistoryAndLibraryReadAPIsCompile()
             var runtimeNote = "not_run (authorization=\(auth))"
+            var heavyRotNote = "not_run (authorization=\(auth))"
             var localLibraryNote = "not_run (authorization=\(auth))"
             if auth == .authorized {
                 do {
@@ -96,6 +99,13 @@ public enum SpikeProbeSuite {
                     runtimeNote = "recentlyPlayedSongs_accessible=true (sample_count=\(recentRes.items.count))"
                 } catch {
                     runtimeNote = "recentlyPlayedSongs_error=\(error)"
+                }
+                do {
+                    let hrURL = URL(string: "https://api.music.apple.com/v1/me/history/heavy-rotation?limit=1")!
+                    let hrRes = try await MusicDataRequest(urlRequest: URLRequest(url: hrURL)).response()
+                    heavyRotNote = "heavyRotation_http_status=\(hrRes.urlResponse.statusCode) (bytes=\(hrRes.data.count))"
+                } catch {
+                    heavyRotNote = "heavyRotation_error=\(error)"
                 }
                 do {
                     var libReq = MusicLibraryRequest<Song>()
@@ -109,8 +119,15 @@ public enum SpikeProbeSuite {
             raw = """
             \(compileContract)
             runtime_recently_played_probe=\(runtimeNote)
+            runtime_heavy_rotation_probe=\(heavyRotNote)
             runtime_local_library_probe=\(localLibraryNote)
             """
+
+        case "live-queue-and-station":
+            raw = await runLiveQueueAndStationProbe()
+
+        case "play-catalog-brief":
+            raw = await runPlayCatalogBriefProbe()
 
         case "library-write-compile-contract":
             raw = verifyLibraryWriteAPIsCompileWithoutExecuting()
@@ -256,6 +273,91 @@ public enum SpikeProbeSuite {
         queue_entries_mutable=ApplicationMusicPlayer.shared.queue.entries is get/set MutableCollection (remove/move supported in-place on transient entries; full played history still benefits from app-owned SetSession model)
         station_queue_init=ApplicationMusicPlayer.shared.queue = [station] (compile OK)
         """
+    }
+
+    private static func runLiveQueueAndStationProbe() async -> String {
+        guard MusicAuthorization.currentStatus == .authorized else {
+            return "skipped (authorization=\(MusicAuthorization.currentStatus))"
+        }
+        var lines: [String] = []
+        do {
+            var songReq = MusicCatalogSearchRequest(term: "Miles Davis Kind of Blue", types: [Song.self])
+            songReq.limit = 5
+            let songs = Array(try await songReq.response().songs.prefix(4))
+            guard songs.count >= 4 else {
+                return "insufficient_catalog_songs=\(songs.count)"
+            }
+            let player = ApplicationMusicPlayer.shared
+            player.queue = [songs[0], songs[1]]
+            try await player.prepareToPlay()
+            lines.append("initial_queue=\(player.queue.entries.map(\.title))")
+
+            try await player.queue.insert(songs[2], position: .afterCurrentEntry)
+            lines.append("after_insert_next=\(player.queue.entries.map(\.title))")
+
+            try await player.queue.insert(songs[3], position: .tail)
+            lines.append("after_insert_tail=\(player.queue.entries.map(\.title))")
+
+            if player.queue.entries.count >= 4 {
+                var entries = player.queue.entries
+                let moved = entries.remove(at: 3)
+                entries.insert(moved, at: 1)
+                entries.removeLast()
+                player.queue.entries = entries
+                lines.append("after_move_and_remove=\(player.queue.entries.map(\.title))")
+            }
+
+            let firstTitle = songs[0].title
+            try await player.skipToNextEntry()
+            let retainedFirst = player.queue.entries.contains(where: { $0.title == firstTitle })
+            lines.append("after_skip_next_current=\(player.queue.currentEntry?.title ?? "nil")")
+            lines.append("played_entry_retained_in_queue_entries=\(retainedFirst) (total_entries=\(player.queue.entries.count))")
+            player.stop()
+        } catch {
+            lines.append("queue_probe_error=\(error)")
+        }
+
+        do {
+            var stReq = MusicCatalogSearchRequest(term: "Jazz", types: [Station.self])
+            stReq.limit = 3
+            let stations = try await stReq.response().stations
+            if let station = stations.first {
+                let player = ApplicationMusicPlayer.shared
+                player.queue = [station]
+                try await player.prepareToPlay()
+                lines.append("station_found=\(station.id.rawValue):\(station.name)")
+                lines.append("station_prepare_to_play=OK (currentEntry=\(player.queue.currentEntry?.title ?? station.name))")
+                player.stop()
+            } else {
+                lines.append("station_found=none")
+            }
+        } catch {
+            lines.append("station_probe_error=\(error)")
+        }
+
+        return lines.joined(separator: "\n")
+    }
+
+    private static func runPlayCatalogBriefProbe() async -> String {
+        guard MusicAuthorization.currentStatus == .authorized else {
+            return "skipped (authorization=\(MusicAuthorization.currentStatus))"
+        }
+        do {
+            let service = MusicKitMusicService()
+            let initial = try await service.playCatalogDemo(term: "Miles Davis Blue in Green")
+            try await Task.sleep(for: .milliseconds(2500))
+            let after = try await service.playerStatus()
+            _ = try await service.playerControl(action: .pause)
+            return """
+            play_started_state=\(initial.state)
+            track_id=\(initial.current_track?.id ?? "nil")
+            track_title=\(initial.current_track?.title ?? "nil") - \(initial.current_track?.artist ?? "nil")
+            elapsed_after_2500ms=\(String(format: "%.2f", after.elapsed_s))
+            state_after_2500ms=\(after.state)
+            """
+        } catch {
+            return "play_catalog_error=\(error)"
+        }
     }
 
     public static func redactPaths(_ input: String) -> String {

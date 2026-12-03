@@ -69,6 +69,7 @@ public enum IPCRequestKind: String, Codable, Sendable {
     case ping
     case callTool = "call_tool"
     case recentHandshakes = "recent_handshakes"
+    case playDemo = "play_demo"
     case shutdown
 }
 
@@ -377,6 +378,34 @@ public final class InternalChannelServer: @unchecked Sendable {
             #if DEBUG
             let records = await handshakeStore.all()
             sendResponse(IPCResponse(ok: true, handshakes: records, residentPID: getpid()), fd: fd)
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
+
+        case .playDemo:
+            #if DEBUG
+            if let mkService = service as? MusicKitMusicService {
+                do {
+                    let snap = try await mkService.playCatalogDemo()
+                    let json = String(data: (try? JSONEncoder().encode(snap)) ?? Data(), encoding: .utf8) ?? "{}"
+                    let toolRes = try? CallTool.Result(
+                        content: [.text(text: json, annotations: nil, _meta: nil)],
+                        structuredContent: snap,
+                        isError: false
+                    )
+                    sendResponse(IPCResponse(ok: true, toolResult: toolRes, residentPID: getpid()), fd: fd)
+                } catch let err as AgentDJToolError {
+                    sendResponse(IPCResponse(ok: true, toolResult: err.toCallToolResult(), residentPID: getpid()), fd: fd)
+                } catch {
+                    sendResponse(IPCResponse(ok: false, errorCode: "UPSTREAM_ERROR", errorMessage: "\(error)"), fd: fd)
+                }
+            } else {
+                let res = await ToolDispatcher.execute(
+                    params: CallTool.Parameters(name: "player_control", arguments: ["action": .string("play")]),
+                    service: service
+                )
+                sendResponse(IPCResponse(ok: true, toolResult: res, residentPID: getpid()), fd: fd)
+            }
             #else
             sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
             #endif

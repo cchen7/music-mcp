@@ -83,6 +83,50 @@ public actor MusicKitMusicService: MusicService {
         return try await playerStatus()
     }
 
+    #if DEBUG
+    public func playCatalogDemo(term: String = "Miles Davis Blue in Green") async throws -> PlayerStatusSnapshot {
+        let auth = await ensureAuthorizedIfPossible()
+        guard auth == .authorized else {
+            throw AgentDJToolError(
+                code: .notAuthorized,
+                message: "Apple Music authorization status is '\(describeAuth(auth))'.",
+                hint: "Allow Apple Music access in the macOS prompt or System Settings."
+            )
+        }
+        let sub = try await MusicSubscription.current
+        guard sub.canPlayCatalogContent else {
+            throw AgentDJToolError(
+                code: .noSubscription,
+                message: "Current Apple ID cannot play Apple Music catalog content.",
+                hint: "An active Apple Music subscription is required."
+            )
+        }
+        var search = MusicCatalogSearchRequest(term: term, types: [Song.self])
+        search.limit = 5
+        let response = try await search.response()
+        guard let song = response.songs.first(where: { $0.playParameters != nil }) ?? response.songs.first else {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "No playable catalog track found for '\(term)'.",
+                hint: "Try another search query."
+            )
+        }
+        activeSetTitle = "M0 第一首歌试听"
+        let player = ApplicationMusicPlayer.shared
+        player.queue = [song]
+        try await player.play()
+        return try await playerStatus()
+    }
+    #endif
+
+    private func ensureAuthorizedIfPossible() async -> MusicAuthorization.Status {
+        let current = MusicAuthorization.currentStatus
+        if current == .notDetermined {
+            return await MusicAuthorization.request()
+        }
+        return current
+    }
+
     private func updateAppNapActivity(isPlaying: Bool) {
         if isPlaying {
             if appNapActivity == nil {

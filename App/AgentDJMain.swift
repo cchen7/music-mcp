@@ -8,6 +8,7 @@ import Transport
 private final class ResidentController: @unchecked Sendable {
     static let shared = ResidentController()
     private var server: InternalChannelServer?
+    private(set) var activeService: (any MusicService)?
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
 
@@ -49,6 +50,7 @@ private final class ResidentController: @unchecked Sendable {
         )
         try channelServer.start()
         self.server = channelServer
+        self.activeService = musicService
         installSignalHandlers()
     }
 
@@ -256,6 +258,22 @@ struct AgentDJMenuBarApp: App {
                 Text("菜单栏常驻实例已运行")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                #if DEBUG
+                Divider()
+                Button("授权并试播第一首歌（Blue in Green）") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    Task {
+                        if let mk = ResidentController.shared.activeService as? MusicKitMusicService {
+                            _ = try? await mk.playCatalogDemo()
+                        }
+                    }
+                }
+                Button("暂停播放") {
+                    Task {
+                        _ = try? await ResidentController.shared.activeService?.playerControl(action: .pause)
+                    }
+                }
+                #endif
                 Divider()
                 Button("退出 AgentDJ") {
                     ResidentController.shared.stop()
