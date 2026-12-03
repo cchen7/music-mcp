@@ -1,6 +1,6 @@
 import Foundation
 import MCPCore
-import MusicKit
+@preconcurrency import MusicKit
 
 public actor MusicKitMusicService: MusicService {
     private var appNapActivity: NSObjectProtocol?
@@ -101,6 +101,12 @@ public actor MusicKitMusicService: MusicService {
                 hint: "An active Apple Music subscription is required."
             )
         }
+        activeSetTitle = "M0 第一首歌试听"
+        try await Self.searchAndStartPlayback(term: term)
+        return try await playerStatus()
+    }
+
+    private nonisolated static func searchAndStartPlayback(term: String) async throws {
         var search = MusicCatalogSearchRequest(term: term, types: [Song.self])
         search.limit = 5
         let response = try await search.response()
@@ -111,11 +117,9 @@ public actor MusicKitMusicService: MusicService {
                 hint: "Try another search query."
             )
         }
-        activeSetTitle = "M0 第一首歌试听"
         let player = ApplicationMusicPlayer.shared
         player.queue = [song]
         try await player.play()
-        return try await playerStatus()
     }
     #endif
 

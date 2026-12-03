@@ -2,7 +2,7 @@
 import AppKit
 import Foundation
 import MediaPlayer
-import MusicKit
+@preconcurrency import MusicKit
 import Security
 
 public enum SpikeProbeSuite {
