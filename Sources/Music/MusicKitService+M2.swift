@@ -569,11 +569,13 @@ extension MusicKitMusicService {
         else {
             return
         }
-        let wasPlaying = describePlaybackStatusInternal(player.state.playbackStatus) == "playing"
+        let wasPlaying = effectivePlaybackStatus(player: player) == "playing"
         let savedTime = max(0, player.playbackTime)
         let rebuildIDs = [currentSongID] + desiredTailIDs
         if await CatalogStoreQueueBridge.setStoreQueue(storeIDs: rebuildIDs) {
             if wasPlaying {
+                markPendingTransition(expectedSongID: currentSongID)
+                setForcedState("playing", duration: 1.5)
                 try? await player.play()
             } else {
                 try? await player.prepareToPlay()

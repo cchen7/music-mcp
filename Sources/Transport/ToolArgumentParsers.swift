@@ -8,7 +8,7 @@ enum M2ToolArgumentParsers {
         guard let val, !val.isNull else { return nil }
         if let i = val.intValue { return i }
         if let d = val.doubleValue, d.isFinite, d.rounded() == d {
-            return Int(d)
+            return Int(exactly: d)
         }
         return nil
     }

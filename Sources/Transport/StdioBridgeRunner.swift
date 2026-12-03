@@ -260,9 +260,7 @@ public enum ToolDispatcher {
 
         var limit = ToolCatalog.defaultSearchLimitPerType
         if let rawLimitVal = args?["limit_per_type"], !rawLimitVal.isNull {
-            let parsedInt: Int? = rawLimitVal.intValue ?? rawLimitVal.doubleValue.flatMap {
-                $0.rounded() == $0 ? Int($0) : nil
-            }
+            let parsedInt = M2ToolArgumentParsers.parseInt(rawLimitVal)
             guard let intLimit = parsedInt,
                   (1...ToolCatalog.maxSearchLimitPerType).contains(intLimit)
             else {
