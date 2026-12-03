@@ -82,7 +82,7 @@ private final class ResidentController: @unchecked Sendable {
 
 @main
 enum AgentDJEntrypoint {
-    static func main() async {
+    static func main() {
         let rawArgs = Array(CommandLine.arguments.dropFirst())
         let ipcDir = resolveIPCDirectory(args: rawArgs)
         let useFakeMusic: Bool = {
@@ -101,9 +101,13 @@ enum AgentDJEntrypoint {
         }
 
         if let probeIdx = rawArgs.firstIndex(of: "--spike-probe"), probeIdx + 1 < rawArgs.count {
-            let output = await SpikeProbeSuite.run(probe: rawArgs[probeIdx + 1])
-            print(output)
-            return
+            let probeName = rawArgs[probeIdx + 1]
+            Task {
+                let output = await SpikeProbeSuite.run(probe: probeName)
+                print(output)
+                Foundation.exit(0)
+            }
+            dispatchMain()
         }
 
         if rawArgs.contains("--resident-headless") {
@@ -118,8 +122,11 @@ enum AgentDJEntrypoint {
         #endif
 
         if rawArgs.contains("--stdio") {
-            await runStdioBridge(ipcDir: ipcDir, useFakeMusic: useFakeMusic, rawArgs: rawArgs)
-            return
+            Task {
+                await runStdioBridge(ipcDir: ipcDir, useFakeMusic: useFakeMusic, rawArgs: rawArgs)
+                Foundation.exit(0)
+            }
+            dispatchMain()
         }
 
         do {
@@ -129,9 +136,7 @@ enum AgentDJEntrypoint {
             Foundation.exit(1)
         }
 
-        await MainActor.run {
-            AgentDJMenuBarApp.main()
-        }
+        AgentDJMenuBarApp.main()
     }
 
     private static func resolveIPCDirectory(args: [String]) -> URL {
@@ -252,38 +257,74 @@ enum AgentDJEntrypoint {
 struct AgentDJMenuBarApp: App {
     var body: some Scene {
         MenuBarExtra("AgentDJ", systemImage: "music.note") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("AgentDJ")
-                    .font(.headline)
-                Text("菜单栏常驻实例已运行")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                #if DEBUG
-                Divider()
-                Button("授权并试播第一首歌（Blue in Green）") {
-                    NSApp.activate(ignoringOtherApps: true)
-                    Task {
-                        if let mk = ResidentController.shared.activeService as? MusicKitMusicService {
-                            _ = try? await mk.playCatalogDemo()
-                        }
-                    }
-                }
-                Button("暂停播放") {
-                    Task {
-                        _ = try? await ResidentController.shared.activeService?.playerControl(action: .pause)
-                    }
-                }
-                #endif
-                Divider()
-                Button("退出 AgentDJ") {
-                    ResidentController.shared.stop()
-                    NSApplication.shared.terminate(nil)
-                }
-                .keyboardShortcut("q")
-            }
-            .padding(12)
-            .frame(width: 240)
+            MenuBarContentView()
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct MenuBarContentView: View {
+    @State private var statusLine: String = "菜单栏常驻实例已就绪"
+    @State private var isBusy: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("AgentDJ")
+                .font(.headline)
+            Text(statusLine)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            #if DEBUG
+            Divider()
+            Button(isBusy ? "正在连接 Apple Music…" : "试播第一首歌（Blue in Green）") {
+                isBusy = true
+                statusLine = "正在加载曲目并开始播放…"
+                Task {
+                    do {
+                        if let mk = ResidentController.shared.activeService as? MusicKitMusicService {
+                            let snap = try await mk.playCatalogDemo()
+                            let title = snap.current_track?.title ?? "Blue in Green"
+                            let artist = snap.current_track?.artist ?? "Miles Davis"
+                            statusLine = "正在播放：\(title) — \(artist)"
+                        } else if let svc = ResidentController.shared.activeService {
+                            let snap = try await svc.playerControl(action: .play)
+                            statusLine = "正在播放（测试模式）：\(snap.current_track?.title ?? "")"
+                        }
+                    } catch let err as AgentDJToolError {
+                        statusLine = "错误 [\(err.code.rawValue)]：\(err.message)"
+                    } catch {
+                        statusLine = "播放失败：\(error.localizedDescription)"
+                    }
+                    isBusy = false
+                }
+            }
+            .disabled(isBusy)
+
+            Button("暂停播放") {
+                Task {
+                    if let snap = try? await ResidentController.shared.activeService?.playerControl(action: .pause) {
+                        statusLine = "已暂停：\(snap.current_track?.title ?? "无当前曲目")"
+                    }
+                }
+            }
+            #endif
+            Divider()
+            Button("退出 AgentDJ") {
+                ResidentController.shared.stop()
+                NSApplication.shared.terminate(nil)
+            }
+            .keyboardShortcut("q")
+        }
+        .padding(12)
+        .frame(width: 260)
+        .task {
+            if let snap = try? await ResidentController.shared.activeService?.playerStatus(),
+               let track = snap.current_track
+            {
+                let prefix = snap.state == "playing" ? "正在播放" : "已暂停"
+                statusLine = "\(prefix)：\(track.title) — \(track.artist)"
+            }
+        }
     }
 }
