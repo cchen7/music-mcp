@@ -23,7 +23,6 @@ build:
 test: build
 	python3 Scripts/generate_xcodeproj.py --check
 	swift test \
-		--force-resolved-versions \
 		--scratch-path $(SWIFTPM_SCRATCH) \
 		--cache-path $(SWIFTPM_CACHE)
 	AGENTDJ_DERIVED_DATA=$(DERIVED_DATA) python3 Scripts/smoke_stdio.py

@@ -13,6 +13,7 @@ __pycache__/
 build/
 .build/
 .swiftpm/
+Package.resolved
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/
 .codex/config.toml
