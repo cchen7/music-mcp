@@ -186,6 +186,7 @@ public final class InternalChannelServer: @unchecked Sendable {
     private let service: any MusicService
     private let token: String
     private let onShutdownRequested: (@Sendable () -> Void)?
+    private let onToolExecuted: (@Sendable () -> Void)?
     private let handshakeStore = HandshakeStore()
     private var listenFD: Int32 = -1
     private let acceptQueue = DispatchQueue(label: "dev.agentdj.ipc.accept", qos: .userInitiated)
@@ -195,7 +196,8 @@ public final class InternalChannelServer: @unchecked Sendable {
     public init(
         directoryURL: URL = InternalChannelPaths.defaultDirectory(),
         service: any MusicService,
-        onShutdownRequested: (@Sendable () -> Void)? = nil
+        onShutdownRequested: (@Sendable () -> Void)? = nil,
+        onToolExecuted: (@Sendable () -> Void)? = nil
     ) throws {
         self.directoryURL = directoryURL
         self.socketURL = InternalChannelPaths.socketURL(in: directoryURL)
@@ -203,6 +205,7 @@ public final class InternalChannelServer: @unchecked Sendable {
         self.service = service
         self.token = try ConstantTime.generateToken256Hex()
         self.onShutdownRequested = onShutdownRequested
+        self.onToolExecuted = onToolExecuted
     }
 
     public func start() throws {
@@ -370,9 +373,11 @@ public final class InternalChannelServer: @unchecked Sendable {
             )
             let result = await ToolDispatcher.execute(
                 params: CallTool.Parameters(name: toolName, arguments: request.arguments),
-                service: service
+                service: service,
+                clientInfo: Client.Info(name: clientName, version: clientVersion)
             )
             sendResponse(IPCResponse(ok: true, toolResult: result, residentPID: getpid()), fd: fd)
+            onToolExecuted?()
 
         case .recentHandshakes:
             #if DEBUG
@@ -448,7 +453,11 @@ public struct InternalChannelClient: Sendable {
         return try JSONDecoder().decode(ChannelStateFile.self, from: data)
     }
 
-    public func sendRaw(socketPath: String, request: IPCRequest) throws -> IPCResponse {
+    public func sendRaw(
+        socketPath: String,
+        request: IPCRequest,
+        timeoutSeconds: Int = 30
+    ) throws -> IPCResponse {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw InternalChannelError.systemCallFailed("socket", errno)
@@ -457,7 +466,7 @@ public struct InternalChannelClient: Sendable {
 
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        configureSocketTimeouts(fd: fd, seconds: 5)
+        configureSocketTimeouts(fd: fd, seconds: timeoutSeconds)
 
         var addr = try makeSockAddrUn(path: socketPath)
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -486,7 +495,7 @@ public struct InternalChannelClient: Sendable {
             throw InternalChannelError.connectionFailed("write failed")
         }
 
-        guard let replyData = readLine(fd: fd, maxBytes: 1_048_576),
+        guard let replyData = readLine(fd: fd, maxBytes: 16 * 1_048_576),
               let response = try? JSONDecoder().decode(IPCResponse.self, from: replyData)
         else {
             throw InternalChannelError.malformedResponse
@@ -498,7 +507,8 @@ public struct InternalChannelClient: Sendable {
         guard let state = try? readStateFile(),
               let res = try? sendRaw(
                 socketPath: state.socketPath,
-                request: IPCRequest(token: state.token, kind: .ping)
+                request: IPCRequest(token: state.token, kind: .ping),
+                timeoutSeconds: 3
               )
         else {
             return false
@@ -619,9 +629,9 @@ private func makeSockAddrUn(path: String) throws -> sockaddr_un {
 
 private func readLine(fd: Int32, maxBytes: Int) -> Data? {
     var data = Data()
-    var byte: UInt8 = 0
-    while data.count < maxBytes {
-        let n = Darwin.read(fd, &byte, 1)
+    var chunk = [UInt8](repeating: 0, count: 16_384)
+    while data.count <= maxBytes {
+        let n = Darwin.read(fd, &chunk, chunk.count)
         if n == 0 {
             return data.isEmpty ? nil : data
         }
@@ -629,10 +639,19 @@ private func readLine(fd: Int32, maxBytes: Int) -> Data? {
             if errno == EINTR { continue }
             return nil
         }
-        if byte == 0x0A {
+        if let newlineIdx = chunk[0..<n].firstIndex(of: 0x0A) {
+            if data.count + newlineIdx > maxBytes {
+                return nil
+            }
+            if newlineIdx > 0 {
+                data.append(contentsOf: chunk[0..<newlineIdx])
+            }
             return data
         }
-        data.append(byte)
+        if data.count + n > maxBytes {
+            return nil
+        }
+        data.append(contentsOf: chunk[0..<n])
     }
     return nil
 }

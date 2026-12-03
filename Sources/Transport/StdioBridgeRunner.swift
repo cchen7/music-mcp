@@ -54,13 +54,35 @@ public actor ClientHandshakeRecorder {
 public enum ToolDispatcher {
     public static func execute(
         params: CallTool.Parameters,
-        service: any MusicService
+        service: any MusicService,
+        clientInfo: Client.Info? = nil
     ) async -> CallTool.Result {
         do {
-            let snapshot: PlayerStatusSnapshot
             switch params.name {
+            case ToolCatalog.catalogSearch.name:
+                let parsed = try parseCatalogSearchArguments(params.arguments)
+                let response = try await service.catalogSearch(
+                    queries: parsed.queries,
+                    types: parsed.types,
+                    limitPerType: parsed.limitPerType
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.queuePlay.name:
+                let parsed = try parseQueuePlayArguments(params.arguments)
+                let displayClient = ClientDisplayName.format(clientInfo?.name)
+                let response = try await service.queuePlay(
+                    songIDs: parsed.songIDs,
+                    position: parsed.position,
+                    setTitle: parsed.setTitle,
+                    clientName: displayClient
+                )
+                return try encodeSuccess(response)
+
             case ToolCatalog.playerStatus.name:
-                snapshot = try await service.playerStatus()
+                let snapshot = try await service.playerStatus()
+                return try encodeSuccess(snapshot)
+
             case ToolCatalog.playerControl.name:
                 guard let rawAction = params.arguments?["action"]?.stringValue,
                       let action = PlaybackAction(rawValue: rawAction)
@@ -71,7 +93,9 @@ public enum ToolDispatcher {
                         hint: "Pass action as one of: play, pause, next, previous, stop."
                     ).toCallToolResult()
                 }
-                snapshot = try await service.playerControl(action: action)
+                let snapshot = try await service.playerControl(action: action)
+                return try encodeSuccess(snapshot)
+
             default:
                 return AgentDJToolError(
                     code: .invalidArguments,
@@ -79,16 +103,6 @@ public enum ToolDispatcher {
                     hint: "Call tools/list to inspect supported AgentDJ tools."
                 ).toCallToolResult()
             }
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let jsonData = try encoder.encode(snapshot)
-            let jsonString = String(data: jsonData, encoding: .utf8) ?? "{}"
-            return try CallTool.Result(
-                content: [.text(text: jsonString, annotations: nil, _meta: nil)],
-                structuredContent: snapshot,
-                isError: false
-            )
         } catch let toolError as AgentDJToolError {
             return toolError.toCallToolResult()
         } catch {
@@ -98,6 +112,166 @@ public enum ToolDispatcher {
                 hint: "Retry once or check AgentDJ in the menu bar."
             ).toCallToolResult()
         }
+    }
+
+    private static func parseCatalogSearchArguments(
+        _ args: [String: Value]?
+    ) throws -> (queries: [String], types: [CatalogItemKind], limitPerType: Int) {
+        guard let rawQueries = args?["queries"]?.arrayValue, !rawQueries.isEmpty else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'queries' must be a non-empty array of 1 to \(ToolCatalog.maxSearchQueries) search strings.",
+                hint: "Pass queries like [\"Bill Evans\", \"Miles Davis\"]."
+            )
+        }
+        guard rawQueries.count <= ToolCatalog.maxSearchQueries else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'queries' contains \(rawQueries.count) items; maximum is \(ToolCatalog.maxSearchQueries).",
+                hint: "Split large searches into batches of at most \(ToolCatalog.maxSearchQueries) queries."
+            )
+        }
+
+        var queries: [String] = []
+        for item in rawQueries {
+            guard let text = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty
+            else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Every entry in 'queries' must be a non-empty string.",
+                    hint: "Remove blank strings from 'queries' and retry."
+                )
+            }
+            queries.append(text)
+        }
+
+        var kinds: [CatalogItemKind] = [.song]
+        if let rawTypesVal = args?["types"], !rawTypesVal.isNull {
+            guard let rawTypes = rawTypesVal.arrayValue, !rawTypes.isEmpty else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'types' must be a non-empty array when provided.",
+                    hint: "Use subset of: song, album, artist, playlist, station."
+                )
+            }
+            var parsedKinds: [CatalogItemKind] = []
+            for rawType in rawTypes {
+                guard let name = rawType.stringValue,
+                      let kind = CatalogItemKind.parse(name)
+                else {
+                    throw AgentDJToolError(
+                        code: .invalidArguments,
+                        message: "Unsupported catalog item type '\(rawType)'.",
+                        hint: "Allowed types: song, album, artist, playlist, station."
+                    )
+                }
+                if !parsedKinds.contains(kind) {
+                    parsedKinds.append(kind)
+                }
+            }
+            kinds = parsedKinds
+        }
+
+        var limit = ToolCatalog.defaultSearchLimitPerType
+        if let rawLimitVal = args?["limit_per_type"], !rawLimitVal.isNull {
+            let parsedInt: Int? = rawLimitVal.intValue ?? rawLimitVal.doubleValue.flatMap {
+                $0.rounded() == $0 ? Int($0) : nil
+            }
+            guard let intLimit = parsedInt,
+                  (1...ToolCatalog.maxSearchLimitPerType).contains(intLimit)
+            else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'limit_per_type' must be an integer between 1 and \(ToolCatalog.maxSearchLimitPerType).",
+                    hint: "Omit limit_per_type for default 5, or pass 1..\(ToolCatalog.maxSearchLimitPerType)."
+                )
+            }
+            limit = intLimit
+        }
+
+        return (queries, kinds, limit)
+    }
+
+    private static func parseQueuePlayArguments(
+        _ args: [String: Value]?
+    ) throws -> (songIDs: [String], position: QueuePosition, setTitle: String?) {
+        guard let rawIDs = args?["song_ids"]?.arrayValue, !rawIDs.isEmpty else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'song_ids' must be a non-empty array of catalog song IDs.",
+                hint: "Call catalog_search first and pass 1 to \(ToolCatalog.maxQueuePlaySongs) song IDs."
+            )
+        }
+        guard rawIDs.count <= ToolCatalog.maxQueuePlaySongs else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'song_ids' contains \(rawIDs.count) items; maximum per call is \(ToolCatalog.maxQueuePlaySongs).",
+                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) song IDs per queue_play call."
+            )
+        }
+
+        var songIDs: [String] = []
+        for rawID in rawIDs {
+            guard let str = rawID.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !str.isEmpty
+            else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Every item in 'song_ids' must be a non-empty string ID.",
+                    hint: "Pass valid song IDs returned by catalog_search."
+                )
+            }
+            songIDs.append(str)
+        }
+
+        var position: QueuePosition = .now
+        if let rawPosVal = args?["position"], !rawPosVal.isNull {
+            guard let rawPos = rawPosVal.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let parsedPos = QueuePosition(rawValue: rawPos)
+            else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Invalid 'position' value '\(rawPosVal)'.",
+                    hint: "Pass position as 'now', 'next', or 'end'."
+                )
+            }
+            position = parsedPos
+        }
+
+        var setTitle: String? = nil
+        if let rawTitleVal = args?["set_title"], !rawTitleVal.isNull {
+            guard let rawTitle = rawTitleVal.stringValue else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'set_title' must be a string up to \(ToolCatalog.maxSetTitleLength) characters.",
+                    hint: "Pass a short descriptive title such as '深夜写代码' or omit set_title."
+                )
+            }
+            let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count > ToolCatalog.maxSetTitleLength {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'set_title' is \(trimmed.count) characters; maximum is \(ToolCatalog.maxSetTitleLength).",
+                    hint: "Shorten set_title to \(ToolCatalog.maxSetTitleLength) characters or fewer."
+                )
+            }
+            setTitle = trimmed.isEmpty ? nil : trimmed
+        }
+
+        return (songIDs, position, setTitle)
+    }
+
+    private static func encodeSuccess<T: Codable>(_ payload: T) throws -> CallTool.Result {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let jsonData = try encoder.encode(payload)
+        let jsonString = String(data: jsonData, encoding: .utf8) ?? "{}"
+        return try CallTool.Result(
+            content: [.text(text: jsonString, annotations: nil, _meta: nil)],
+            structuredContent: payload,
+            isError: false
+        )
     }
 }
 
@@ -197,7 +371,7 @@ public enum MCPServerFactory {
         try await runStdioWithHandler { params, clientInfo in
             do {
                 let service = try await serviceProvider(clientInfo)
-                return await ToolDispatcher.execute(params: params, service: service)
+                return await ToolDispatcher.execute(params: params, service: service, clientInfo: clientInfo)
             } catch let toolError as AgentDJToolError {
                 return toolError.toCallToolResult()
             } catch {

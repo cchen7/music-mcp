@@ -40,6 +40,61 @@ public struct AgentDJToolError: Error, Codable, Equatable, Sendable {
     }
 }
 
+public enum PermissionTier: String, Codable, CaseIterable, Sendable {
+    case t0 = "T0"
+    case t1 = "T1"
+    case t2 = "T2"
+}
+
+public enum ClientDisplayName {
+    public static func format(_ rawName: String?) -> String? {
+        guard let trimmed = rawName?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty
+        else {
+            return nil
+        }
+        let lower = trimmed.lowercased()
+        if lower == "codex-mcp-client" || lower.hasPrefix("codex") {
+            return "Codex"
+        }
+        if lower == "antigravity-client" || lower.hasPrefix("antigravity") {
+            return "Antigravity"
+        }
+        return trimmed
+    }
+}
+
+public enum CatalogItemKind: String, Codable, CaseIterable, Sendable {
+    case song
+    case album
+    case artist
+    case playlist
+    case station
+
+    public static func parse(_ raw: String) -> CatalogItemKind? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "song", "songs":
+            return .song
+        case "album", "albums":
+            return .album
+        case "artist", "artists":
+            return .artist
+        case "playlist", "playlists":
+            return .playlist
+        case "station", "stations":
+            return .station
+        default:
+            return nil
+        }
+    }
+}
+
+public enum QueuePosition: String, Codable, CaseIterable, Sendable {
+    case now
+    case next
+    case end
+}
+
 public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
     case play
     case pause
@@ -50,13 +105,100 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "0.1.0"
+    public static let serverVersion = "0.2.0"
+    public static let maxSearchQueries = 10
+    public static let defaultSearchLimitPerType = 5
+    public static let maxSearchLimitPerType = 25
+    public static let maxQueuePlaySongs = 50
+    public static let maxSetTitleLength = 40
+
+    public static let catalogSearch = Tool(
+        name: "catalog_search",
+        title: "Catalog Search",
+        description:
+            "Search the Apple Music catalog in the user's region. Pass several queries at once (for example a list of artists or song titles, 1 to 10 queries) to save calls. Returns concise item metadata and ids for queue_play. Works without a subscription.",
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "queries": .object([
+                    "type": .string("array"),
+                    "description": .string("1 to 10 search queries to run in one call (artists, song titles, moods, albums, or stations)."),
+                    "items": .object(["type": .string("string")]),
+                    "minItems": .int(1),
+                    "maxItems": .int(maxSearchQueries)
+                ]),
+                "types": .object([
+                    "type": .string("array"),
+                    "description": .string("Catalog item kinds to search. Defaults to [\"song\"]."),
+                    "items": .object([
+                        "type": .string("string"),
+                        "enum": .array(CatalogItemKind.allCases.map { .string($0.rawValue) })
+                    ])
+                ]),
+                "limit_per_type": .object([
+                    "type": .string("integer"),
+                    "description": .string("Maximum items returned per type for each query (default 5, max 25)."),
+                    "minimum": .int(1),
+                    "maximum": .int(maxSearchLimitPerType),
+                    "default": .int(defaultSearchLimitPerType)
+                ])
+            ]),
+            "required": .array([.string("queries")]),
+            "additionalProperties": .bool(false)
+        ]),
+        annotations: .init(
+            title: "Catalog Search",
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: true
+        )
+    )
+
+    public static let queuePlay = Tool(
+        name: "queue_play",
+        title: "Queue Play",
+        description:
+            "Play or enqueue Apple Music catalog songs by id on this Mac: start playing immediately ('now'), insert right after the current song ('next'), or append to the end of the queue ('end'). Optionally attach a short set_title (up to 40 characters) shown in the menu bar panel. Requires Apple Music authorization and an active subscription. Call catalog_search first to get song_ids, and player_status afterward to inspect playback.",
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "song_ids": .object([
+                    "type": .string("array"),
+                    "description": .string("1 to 50 Apple Music catalog song IDs from catalog_search."),
+                    "items": .object(["type": .string("string")]),
+                    "minItems": .int(1),
+                    "maxItems": .int(maxQueuePlaySongs)
+                ]),
+                "position": .object([
+                    "type": .string("string"),
+                    "description": .string("Where to place the songs: 'now' replaces the queue and starts playback immediately, 'next' inserts after the current track, 'end' appends to the tail. Defaults to 'now'."),
+                    "enum": .array(QueuePosition.allCases.map { .string($0.rawValue) }),
+                    "default": .string(QueuePosition.now.rawValue)
+                ]),
+                "set_title": .object([
+                    "type": .string("string"),
+                    "description": .string("Optional short title for this set of songs (up to 40 characters), displayed in the AgentDJ menu bar panel."),
+                    "maxLength": .int(maxSetTitleLength)
+                ])
+            ]),
+            "required": .array([.string("song_ids")]),
+            "additionalProperties": .bool(false)
+        ]),
+        annotations: .init(
+            title: "Queue Play",
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: false
+        )
+    )
 
     public static let playerStatus = Tool(
         name: "player_status",
         title: "Player Status",
         description:
-            "Read the current Apple Music playback state, active track, elapsed progress, shuffle/repeat modes, sleep timer, and active set title on this Mac. Works without modifying playback or requiring library sharing. Call player_control next to play, pause, skip, or stop.",
+            "Read the current Apple Music playback state, active track, elapsed progress, queue position, shuffle/repeat modes, sleep timer, and active set title on this Mac. Works without modifying playback or requiring library sharing. Call player_control or queue_play next to adjust playback.",
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([:]),
@@ -98,7 +240,16 @@ public enum ToolCatalog {
     )
 
     public static let allTools: [Tool] = [
+        catalogSearch,
+        queuePlay,
         playerStatus,
         playerControl
+    ]
+
+    public static let permissionTiers: [String: PermissionTier] = [
+        catalogSearch.name: .t0,
+        queuePlay.name: .t0,
+        playerStatus.name: .t0,
+        playerControl.name: .t0
     ]
 }

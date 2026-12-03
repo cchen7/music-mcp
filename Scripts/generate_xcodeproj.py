@@ -20,6 +20,8 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A10000000000000000000002 /* MCPCore in Frameworks */ = {isa = PBXBuildFile; productRef = A70000000000000000000001 /* MCPCore */; };
 		A10000000000000000000003 /* Music in Frameworks */ = {isa = PBXBuildFile; productRef = A70000000000000000000002 /* Music */; };
 		A10000000000000000000004 /* Transport in Frameworks */ = {isa = PBXBuildFile; productRef = A70000000000000000000003 /* Transport */; };
+		A10000000000000000000005 /* MenuBarPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* MenuBarPanelView.swift */; };
+		A10000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -28,6 +30,8 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A20000000000000000000003 /* AgentDJ.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = App/AgentDJ.entitlements; sourceTree = "<group>"; };
 		A20000000000000000000004 /* Base.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Base.xcconfig; sourceTree = "<group>"; };
 		A20000000000000000000005 /* AgentDJ.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgentDJ.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000006 /* MenuBarPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MenuBarPanelView.swift; sourceTree = "<group>"; };
+		A20000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -48,6 +52,8 @@ PBX_CONTENT = """// !$*UTF8*$!
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000001 /* AgentDJMain.swift */,
+				A20000000000000000000006 /* MenuBarPanelView.swift */,
+				A20000000000000000000007 /* Assets.xcassets */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* AgentDJ.entitlements */,
 				A20000000000000000000004 /* Base.xcconfig */,
@@ -72,6 +78,7 @@ PBX_CONTENT = """// !$*UTF8*$!
 			buildPhases = (
 				A50000000000000000000002 /* Sources */,
 				A30000000000000000000001 /* Frameworks */,
+				A50000000000000000000003 /* Resources */,
 			);
 			buildRules = (
 			);
@@ -119,12 +126,24 @@ PBX_CONTENT = """// !$*UTF8*$!
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		A50000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000006 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		A50000000000000000000002 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* AgentDJMain.swift in Sources */,
+				A10000000000000000000005 /* MenuBarPanelView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

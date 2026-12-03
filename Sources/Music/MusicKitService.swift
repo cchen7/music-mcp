@@ -123,11 +123,210 @@ public enum CatalogStoreQueueBridge {
 }
 
 public actor MusicKitMusicService: MusicService {
+    private struct CachedSong: Sendable {
+        let summary: TrackSummary
+        let artworkURL: URL?
+    }
+
     private var appNapActivity: NSObjectProtocol?
-    private var activeSetTitle: String?
-    private var lastEnqueuedTrack: TrackSummary?
+    private var session = SetSession()
+    private var cachedSongsByID: [String: CachedSong] = [:]
+    private var cachedSongOrder: [String] = []
+    private var lastKnownCanPlayCatalog: Bool?
+    private var lastSubscriptionCheckAt: Date?
+    private var pendingExpectedSongID: String?
+    private var pendingTransitionUntil: Date?
 
     public init() {}
+
+    public nonisolated static func isValidCatalogStoreSongID(_ id: String) -> Bool {
+        !id.isEmpty && id.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    public nonisolated static func stopSystemPlayerImmediately() {
+        ApplicationMusicPlayer.shared.stop()
+    }
+
+    public func invalidateSubscriptionCache() {
+        lastKnownCanPlayCatalog = nil
+        lastSubscriptionCheckAt = nil
+    }
+
+    @MainActor
+    public static func requestAuthorizationInteractively() async -> MusicAuthorization.Status {
+        await MusicAuthorization.request()
+    }
+
+    public func catalogSearch(
+        queries: [String],
+        types: [CatalogItemKind],
+        limitPerType: Int
+    ) async throws -> CatalogSearchResponse {
+        let auth = MusicAuthorization.currentStatus
+        guard auth == .authorized else {
+            throw AgentDJToolError(
+                code: .notAuthorized,
+                message: "Apple Music authorization status is '\(describeAuth(auth))'.",
+                hint: "Open AgentDJ in the macOS menu bar and complete '设置 Apple Music'."
+            )
+        }
+
+        let clampedLimit = min(max(1, limitPerType), ToolCatalog.maxSearchLimitPerType)
+        let searchableTypes = Self.mapSearchableTypes(types)
+
+        do {
+            let indexedOutputs = try await withThrowingTaskGroup(
+                of: (Int, String, [TrackSummary], [(String, TrackSummary, URL?)]).self
+            ) { group in
+                for (idx, query) in queries.enumerated() {
+                    group.addTask {
+                        try await Self.performSingleSearch(
+                            index: idx,
+                            query: query,
+                            kinds: types,
+                            searchableTypes: searchableTypes,
+                            limit: clampedLimit
+                        )
+                    }
+                }
+
+                var collected: [(Int, String, [TrackSummary], [(String, TrackSummary, URL?)])] = []
+                for try await entry in group {
+                    collected.append(entry)
+                }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+
+            var results: [CatalogQueryResult] = []
+            for (_, query, items, songCacheItems) in indexedOutputs {
+                for (id, summary, artURL) in songCacheItems {
+                    cacheSong(id: id, summary: summary, artworkURL: artURL)
+                }
+                results.append(CatalogQueryResult(query: query, items: items))
+            }
+            return CatalogSearchResponse(results: results)
+        } catch let toolErr as AgentDJToolError {
+            throw toolErr
+        } catch {
+            throw AgentDJToolError(
+                code: .upstreamError,
+                message: "Apple Music catalog search failed: \(error.localizedDescription)",
+                hint: "Check network connectivity and retry with a simpler query."
+            )
+        }
+    }
+
+    public func queuePlay(
+        songIDs: [String],
+        position: QueuePosition,
+        setTitle: String?,
+        clientName: String?
+    ) async throws -> QueuePlayResponse {
+        let auth = MusicAuthorization.currentStatus
+        guard auth == .authorized else {
+            throw AgentDJToolError(
+                code: .notAuthorized,
+                message: "Apple Music authorization status is '\(describeAuth(auth))'.",
+                hint: "Open AgentDJ in the macOS menu bar and complete '设置 Apple Music'."
+            )
+        }
+
+        let canPlay: Bool
+        do {
+            let sub = try await MusicSubscription.current
+            canPlay = sub.canPlayCatalogContent
+            lastKnownCanPlayCatalog = canPlay
+            lastSubscriptionCheckAt = Date()
+        } catch {
+            throw AgentDJToolError(
+                code: .upstreamError,
+                message: "Unable to verify Apple Music subscription status: \(error.localizedDescription)",
+                hint: "Ensure Apple Music is signed in and network is reachable, then retry."
+            )
+        }
+
+        guard canPlay else {
+            throw AgentDJToolError(
+                code: .noSubscription,
+                message: "Current Apple ID cannot play Apple Music catalog content.",
+                hint: "Catalog search still works; tell the user an active Apple Music subscription is required to play."
+            )
+        }
+
+        let resolvedSongs = try await resolveCatalogSongs(songIDs: songIDs)
+        let resolvedIDs = resolvedSongs.map(\.summary.id)
+        let newEntries = resolvedSongs.map { item in
+            SetEntry(
+                track: item.summary,
+                artworkURL: item.artworkURL,
+                sourceClient: clientName
+            )
+        }
+
+        let player = ApplicationMusicPlayer.shared
+        let currentStatus = describePlaybackStatus(player.state.playbackStatus)
+        let shouldStartFresh = (position == .now)
+            || (currentStatus == "stopped")
+            || session.entries.isEmpty
+
+        do {
+            if shouldStartFresh {
+                let queuedViaStore = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: resolvedIDs)
+                guard queuedViaStore else {
+                    throw AgentDJToolError(
+                        code: .upstreamError,
+                        message: "Catalog store queue bridge is unavailable on this macOS runtime.",
+                        hint: "Restart AgentDJ and try again."
+                    )
+                }
+                session.replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                markPendingTransition(expectedSongID: newEntries.first?.track.id)
+                try await player.play()
+                updateAppNapActivity(isPlaying: true)
+            } else {
+                switch position {
+                case .now:
+                    break
+                case .next:
+                    let inserted = await CatalogStoreQueueBridge.insertStoreQueueNext(storeIDs: resolvedIDs)
+                    guard inserted else {
+                        throw AgentDJToolError(
+                            code: .upstreamError,
+                            message: "Failed to insert catalog tracks after the current item.",
+                            hint: "Try position='now' to start a new queue."
+                        )
+                    }
+                    session.insertNext(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                case .end:
+                    let appended = await CatalogStoreQueueBridge.appendStoreQueue(storeIDs: resolvedIDs)
+                    guard appended else {
+                        throw AgentDJToolError(
+                            code: .upstreamError,
+                            message: "Failed to append catalog tracks to the queue tail.",
+                            hint: "Try position='now' to start a new queue."
+                        )
+                    }
+                    session.appendEnd(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                }
+            }
+        } catch let toolErr as AgentDJToolError {
+            throw toolErr
+        } catch {
+            throw AgentDJToolError(
+                code: .upstreamError,
+                message: "Failed to enqueue and play requested tracks: \(error.localizedDescription)",
+                hint: "Verify network connectivity and Apple Music sign-in, then retry."
+            )
+        }
+
+        let snap = try await playerStatus()
+        return QueuePlayResponse(
+            status: snap,
+            enqueued_count: newEntries.count,
+            position: position.rawValue,
+            resolved_song_ids: resolvedIDs
+        )
+    }
 
     public func playerStatus() async throws -> PlayerStatusSnapshot {
         let auth = MusicAuthorization.currentStatus
@@ -139,25 +338,9 @@ public actor MusicKitMusicService: MusicService {
             )
         }
 
-        let player = ApplicationMusicPlayer.shared
-        let state = describePlaybackStatus(player.state.playbackStatus)
-        let elapsed = max(0, player.playbackTime)
-        updateAppNapActivity(isPlaying: state == "playing")
-
-        let currentTrack = mapEntry(player.queue.currentEntry) ?? (state == "stopped" ? nil : lastEnqueuedTrack)
-        let shuffle = (player.state.shuffleMode == .songs)
-        let repeatMode = describeRepeatMode(player.state.repeatMode)
-
-        return PlayerStatusSnapshot(
-            state: state,
-            authorization_status: describeAuth(auth),
-            set_title: activeSetTitle,
-            current_track: currentTrack,
-            elapsed_s: elapsed,
-            shuffle: shuffle,
-            repeat_mode: repeatMode,
-            sleep_timer_remaining_s: nil
-        )
+        let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
+        return snap
     }
 
     public func playerControl(action: PlaybackAction) async throws -> PlayerStatusSnapshot {
@@ -171,10 +354,15 @@ public actor MusicKitMusicService: MusicService {
         }
 
         let player = ApplicationMusicPlayer.shared
+        let repeatAll = (player.state.repeatMode == .all)
+        let elapsedBefore = max(0, player.playbackTime)
+        let previousIndex = session.currentIndex
         do {
             switch action {
             case .play:
                 let sub = try await MusicSubscription.current
+                lastKnownCanPlayCatalog = sub.canPlayCatalogContent
+                lastSubscriptionCheckAt = Date()
                 guard sub.canPlayCatalogContent else {
                     throw AgentDJToolError(
                         code: .noSubscription,
@@ -186,12 +374,34 @@ public actor MusicKitMusicService: MusicService {
             case .pause:
                 player.pause()
             case .next:
-                try await player.skipToNextEntry()
+                let target = session.stepNext(repeatAll: repeatAll)
+                markPendingTransition(expectedSongID: target?.track.id)
+                do {
+                    try await player.skipToNextEntry()
+                } catch {
+                    clearPendingTransition()
+                    session.reconcileCurrentSongID(
+                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
+                    )
+                    throw error
+                }
             case .previous:
-                try await player.skipToPreviousEntry()
+                let target = session.stepPrevious(elapsedBeforeSkip: elapsedBefore, repeatAll: repeatAll)
+                markPendingTransition(expectedSongID: target?.track.id)
+                do {
+                    try await player.skipToPreviousEntry()
+                } catch {
+                    clearPendingTransition()
+                    session.reconcileCurrentSongID(
+                        session.entries.indices.contains(previousIndex) ? session.entries[previousIndex].track.id : nil
+                    )
+                    throw error
+                }
             case .stop:
+                clearPendingTransition()
                 player.stop()
-                lastEnqueuedTrack = nil
+                session.clear()
+                updateAppNapActivity(isPlaying: false)
             }
         } catch let toolErr as AgentDJToolError {
             throw toolErr
@@ -203,7 +413,70 @@ public actor MusicKitMusicService: MusicService {
             )
         }
 
-        return try await playerStatus()
+        let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
+        return snap
+    }
+
+    public func shutdownPlayback() async {
+        clearPendingTransition()
+        session.clear()
+        updateAppNapActivity(isPlaying: false)
+        ApplicationMusicPlayer.shared.stop()
+        await MainActor.run {
+            SystemNowPlayingCoordinator.shared.clearAndUnbind()
+        }
+    }
+
+    public func uiState() async -> ResidentUIState {
+        let auth = MusicAuthorization.currentStatus
+        let authString = describeAuth(auth)
+        guard auth == .authorized else {
+            return ResidentUIState(
+                authorizationStatus: authString,
+                canPlayCatalog: nil,
+                playbackState: "stopped",
+                setTitle: nil,
+                currentTrack: nil,
+                currentArtworkURL: nil,
+                elapsedSeconds: 0,
+                queuePosition: nil,
+                queueCount: nil,
+                shuffle: false,
+                repeatMode: "off",
+                sleepTimerRemainingSeconds: nil
+            )
+        }
+
+        let now = Date()
+        let shouldProbeSubscription = lastKnownCanPlayCatalog == nil
+            && (lastSubscriptionCheckAt == nil || now.timeIntervalSince(lastSubscriptionCheckAt!) >= 30)
+        if shouldProbeSubscription {
+            lastSubscriptionCheckAt = now
+            if let sub = try? await MusicSubscription.current {
+                lastKnownCanPlayCatalog = sub.canPlayCatalogContent
+            }
+        }
+
+        let snap = computeAuthorizedSnapshot(auth: auth)
+        await syncNowPlaying(snapshot: snap)
+        let artworkURL = session.currentEntry?.artworkURL
+            ?? extractEntryArtworkURL(ApplicationMusicPlayer.shared.queue.currentEntry)
+
+        return ResidentUIState(
+            authorizationStatus: authString,
+            canPlayCatalog: lastKnownCanPlayCatalog,
+            playbackState: snap.state,
+            setTitle: snap.set_title,
+            currentTrack: snap.current_track,
+            currentArtworkURL: snap.state == "stopped" ? nil : artworkURL,
+            elapsedSeconds: snap.elapsed_s,
+            queuePosition: snap.queue_position,
+            queueCount: snap.queue_count,
+            shuffle: snap.shuffle,
+            repeatMode: snap.repeat_mode,
+            sleepTimerRemainingSeconds: snap.sleep_timer_remaining_s
+        )
     }
 
     #if DEBUG
@@ -216,31 +489,360 @@ public actor MusicKitMusicService: MusicService {
                 hint: "Allow Apple Music access in the macOS prompt or System Settings."
             )
         }
-        let sub = try await MusicSubscription.current
-        guard sub.canPlayCatalogContent else {
-            throw AgentDJToolError(
-                code: .noSubscription,
-                message: "Current Apple ID cannot play Apple Music catalog content.",
-                hint: "An active Apple Music subscription is required."
-            )
-        }
-        activeSetTitle = "M0 第一首歌试听"
-        lastEnqueuedTrack = try await Self.searchAndStartPlayback(term: term)
-        return try await playerStatus()
-    }
-
-    private nonisolated static func searchAndStartPlayback(term: String) async throws -> TrackSummary {
-        var search = MusicCatalogSearchRequest(term: term, types: [Song.self])
-        search.limit = 5
-        let response = try await search.response()
-        guard let song = response.songs.first(where: { $0.playParameters != nil }) ?? response.songs.first else {
+        let searchResp = try await catalogSearch(queries: [term], types: [.song], limitPerType: 5)
+        guard let song = searchResp.results.first?.items.first(where: \.playable) ?? searchResp.results.first?.items.first else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "No playable catalog track found for '\(term)'.",
                 hint: "Try another search query."
             )
         }
-        let summary = TrackSummary(
+        let playResp = try await queuePlay(
+            songIDs: [song.id],
+            position: .now,
+            setTitle: "M0 第一首歌试听",
+            clientName: nil
+        )
+        return playResp.status
+    }
+    #endif
+
+    private func markPendingTransition(expectedSongID: String?) {
+        pendingExpectedSongID = expectedSongID
+        pendingTransitionUntil = expectedSongID == nil ? nil : Date().addingTimeInterval(1.5)
+    }
+
+    private func clearPendingTransition() {
+        pendingExpectedSongID = nil
+        pendingTransitionUntil = nil
+    }
+
+    private func syncNowPlaying(snapshot: PlayerStatusSnapshot) async {
+        await MainActor.run {
+            SystemNowPlayingCoordinator.shared.sync(snapshot: snapshot)
+        }
+    }
+
+    private func computeAuthorizedSnapshot(auth: MusicAuthorization.Status) -> PlayerStatusSnapshot {
+        let player = ApplicationMusicPlayer.shared
+        let state = describePlaybackStatus(player.state.playbackStatus)
+        let elapsed = max(0, player.playbackTime)
+        updateAppNapActivity(isPlaying: state == "playing")
+
+        let liveEntry = player.queue.currentEntry
+        let liveSong = mapHydratedSongEntry(liveEntry)
+        let liveArtwork = extractEntryArtworkURL(liveEntry)
+
+        let inTransitionGrace: Bool = {
+            guard let until = pendingTransitionUntil, Date() < until else {
+                clearPendingTransition()
+                return false
+            }
+            if let expected = pendingExpectedSongID, liveSong?.id == expected {
+                clearPendingTransition()
+                return false
+            }
+            return true
+        }()
+
+        if let liveID = liveSong?.id, state != "stopped", !inTransitionGrace {
+            session.reconcileCurrentSongID(liveID, fallbackArtworkURL: liveArtwork)
+        }
+
+        let currentTrack: TrackSummary?
+        if state == "stopped" {
+            currentTrack = nil
+        } else if inTransitionGrace, let expectedTrack = session.currentEntry?.track {
+            currentTrack = expectedTrack
+        } else if let liveSong {
+            if let sessionTrack = session.currentEntry?.track, sessionTrack.id == liveSong.id {
+                currentTrack = sessionTrack
+            } else {
+                currentTrack = liveSong
+            }
+        } else if let sessionTrack = session.currentEntry?.track {
+            currentTrack = sessionTrack
+        } else {
+            currentTrack = mapFallbackEntry(liveEntry)
+        }
+
+        let artworkURLString: String? = {
+            guard state != "stopped" else { return nil }
+            return (session.currentEntry?.artworkURL ?? liveArtwork)?.absoluteString
+        }()
+
+        let shuffle = (player.state.shuffleMode == .songs)
+        let repeatMode = describeRepeatMode(player.state.repeatMode)
+
+        return PlayerStatusSnapshot(
+            state: state,
+            authorization_status: describeAuth(auth),
+            set_title: state == "stopped" ? nil : session.title,
+            current_track: currentTrack,
+            artwork_url: artworkURLString,
+            elapsed_s: state == "stopped" ? 0 : (inTransitionGrace ? 0 : elapsed),
+            queue_position: state == "stopped" ? nil : session.oneBasedPosition,
+            queue_count: state == "stopped" ? nil : session.count,
+            shuffle: shuffle,
+            repeat_mode: repeatMode,
+            sleep_timer_remaining_s: nil
+        )
+    }
+
+    private func cacheSong(id: String, summary: TrackSummary, artworkURL: URL?) {
+        if cachedSongsByID[id] == nil {
+            cachedSongOrder.append(id)
+            if cachedSongOrder.count > 500, let oldest = cachedSongOrder.first {
+                cachedSongOrder.removeFirst()
+                cachedSongsByID.removeValue(forKey: oldest)
+            }
+        }
+        cachedSongsByID[id] = CachedSong(summary: summary, artworkURL: artworkURL)
+    }
+
+    private func resolveCatalogSongs(songIDs: [String]) async throws -> [CachedSong] {
+        let uncachedNumericIDs = Array(
+            Set(songIDs.filter { id in
+                guard Self.isValidCatalogStoreSongID(id) else { return false }
+                guard let cached = cachedSongsByID[id] else { return true }
+                return !cached.summary.playable
+            })
+        )
+
+        if !uncachedNumericIDs.isEmpty {
+            let fetched = try await Self.fetchCatalogSongsBatch(ids: uncachedNumericIDs)
+            for (id, summary, artURL) in fetched {
+                cacheSong(id: id, summary: summary, artworkURL: artURL)
+            }
+        }
+
+        var ordered: [CachedSong] = []
+        for requestedID in songIDs {
+            guard Self.isValidCatalogStoreSongID(requestedID) else {
+                throw AgentDJToolError(
+                    code: .notFound,
+                    message: "Catalog song id '\(requestedID)' was not found.",
+                    hint: "Call catalog_search first and pass valid numeric song IDs to queue_play."
+                )
+            }
+            if let hit = cachedSongsByID[requestedID], hit.summary.playable {
+                ordered.append(hit)
+                continue
+            }
+            if let eq = try await Self.fetchEquivalentSong(foreignID: requestedID) {
+                cacheSong(id: eq.0, summary: eq.1, artworkURL: eq.2)
+                cacheSong(id: requestedID, summary: eq.1, artworkURL: eq.2)
+                guard eq.1.playable else {
+                    throw AgentDJToolError(
+                        code: .notInRegion,
+                        message: "Song '\(eq.1.title)' (\(requestedID)) is not playable in the user's region.",
+                        hint: "Run catalog_search to find playable alternatives in the user's storefront."
+                    )
+                }
+                ordered.append(CachedSong(summary: eq.1, artworkURL: eq.2))
+                continue
+            }
+            if let unplayable = cachedSongsByID[requestedID] {
+                throw AgentDJToolError(
+                    code: .notInRegion,
+                    message: "Song '\(unplayable.summary.title)' (\(requestedID)) is not playable in the user's region.",
+                    hint: "Run catalog_search to find playable alternatives in the user's storefront."
+                )
+            }
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "Catalog song id '\(requestedID)' was not found.",
+                hint: "Call catalog_search first and pass valid song IDs to queue_play."
+            )
+        }
+        return ordered
+    }
+
+    private nonisolated static func mapSearchableTypes(_ kinds: [CatalogItemKind]) -> [any MusicCatalogSearchable.Type] {
+        var result: [any MusicCatalogSearchable.Type] = []
+        for kind in kinds {
+            switch kind {
+            case .song: result.append(Song.self)
+            case .album: result.append(Album.self)
+            case .artist: result.append(Artist.self)
+            case .playlist: result.append(Playlist.self)
+            case .station: result.append(Station.self)
+            }
+        }
+        return result.isEmpty ? [Song.self] : result
+    }
+
+    private nonisolated static func performSingleSearch(
+        index: Int,
+        query: String,
+        kinds: [CatalogItemKind],
+        searchableTypes: [any MusicCatalogSearchable.Type],
+        limit: Int
+    ) async throws -> (Int, String, [TrackSummary], [(String, TrackSummary, URL?)]) {
+        var request = MusicCatalogSearchRequest(term: query, types: searchableTypes)
+        request.limit = limit
+        let response = try await request.response()
+
+        var items: [TrackSummary] = []
+        var songCache: [(String, TrackSummary, URL?)] = []
+
+        for kind in kinds {
+            switch kind {
+            case .song:
+                for song in response.songs.prefix(limit) {
+                    let summary = mapSong(song)
+                    let art = song.artwork?.url(width: 224, height: 224)
+                    items.append(summary)
+                    songCache.append((summary.id, summary, art))
+                }
+            case .album:
+                for album in response.albums.prefix(limit) {
+                    items.append(
+                        TrackSummary(
+                            id: album.id.rawValue,
+                            kind: "album",
+                            title: album.title,
+                            artist: album.artistName,
+                            album: album.title,
+                            duration_s: 0,
+                            url: album.url?.absoluteString,
+                            playable: album.playParameters != nil,
+                            explicit: album.contentRating == .explicit
+                        )
+                    )
+                }
+            case .artist:
+                for artist in response.artists.prefix(limit) {
+                    items.append(
+                        TrackSummary(
+                            id: artist.id.rawValue,
+                            kind: "artist",
+                            title: artist.name,
+                            artist: artist.name,
+                            album: "",
+                            duration_s: 0,
+                            url: artist.url?.absoluteString,
+                            playable: false,
+                            explicit: false
+                        )
+                    )
+                }
+            case .playlist:
+                for playlist in response.playlists.prefix(limit) {
+                    items.append(
+                        TrackSummary(
+                            id: playlist.id.rawValue,
+                            kind: "playlist",
+                            title: playlist.name,
+                            artist: playlist.curatorName ?? "",
+                            album: "",
+                            duration_s: 0,
+                            url: playlist.url?.absoluteString,
+                            playable: playlist.playParameters != nil,
+                            explicit: false
+                        )
+                    )
+                }
+            case .station:
+                for station in response.stations.prefix(limit) {
+                    items.append(
+                        TrackSummary(
+                            id: station.id.rawValue,
+                            kind: "station",
+                            title: station.name,
+                            artist: station.stationProviderName ?? "",
+                            album: "",
+                            duration_s: 0,
+                            url: station.url?.absoluteString,
+                            playable: station.playParameters != nil,
+                            explicit: station.contentRating == .explicit
+                        )
+                    )
+                }
+            }
+        }
+        return (index, query, items, songCache)
+    }
+
+    private nonisolated static func fetchCatalogSongsBatch(
+        ids: [String]
+    ) async throws -> [(String, TrackSummary, URL?)] {
+        let validIDs = ids.filter { isValidCatalogStoreSongID($0) }
+        guard !validIDs.isEmpty else { return [] }
+
+        var collected: [(String, TrackSummary, URL?)] = []
+        let chunkSize = 25
+        var start = 0
+        while start < validIDs.count {
+            let slice = Array(validIDs[start..<min(start + chunkSize, validIDs.count)])
+            start += chunkSize
+            let musicIDs = slice.map { MusicItemID($0) }
+            let request = MusicCatalogResourceRequest<Song>(matching: \.id, memberOf: musicIDs)
+            do {
+                let response = try await request.response()
+                for song in response.items {
+                    let summary = mapSong(song)
+                    let art = song.artwork?.url(width: 224, height: 224)
+                    collected.append((summary.id, summary, art))
+                }
+            } catch let dataError as MusicDataRequest.Error {
+                if dataError.status == 404 {
+                    continue
+                }
+                if dataError.status == 400, slice.count > 1 {
+                    for singleID in slice {
+                        let singleReq = MusicCatalogResourceRequest<Song>(
+                            matching: \.id,
+                            equalTo: MusicItemID(singleID)
+                        )
+                        if let singleResp = try? await singleReq.response(),
+                           let song = singleResp.items.first
+                        {
+                            let summary = mapSong(song)
+                            collected.append((summary.id, summary, song.artwork?.url(width: 224, height: 224)))
+                        }
+                    }
+                    continue
+                }
+                if dataError.status == 400 {
+                    continue
+                }
+                throw dataError
+            }
+        }
+        return collected
+    }
+
+    private nonisolated static func fetchEquivalentSong(
+        foreignID: String
+    ) async throws -> (String, TrackSummary, URL?)? {
+        guard let storefront = try? await MusicDataRequest.currentCountryCode,
+              !storefront.isEmpty
+        else {
+            return nil
+        }
+        var comps = URLComponents(string: "https://api.music.apple.com/v1/catalog/\(storefront)/songs")
+        comps?.queryItems = [URLQueryItem(name: "filter[equivalents]", value: foreignID)]
+        guard let url = comps?.url else { return nil }
+        guard let dataResp = try? await MusicDataRequest(urlRequest: URLRequest(url: url)).response(),
+              dataResp.urlResponse.statusCode == 200
+        else {
+            return nil
+        }
+        struct SongsEnvelope: Decodable {
+            let data: [Song]
+        }
+        guard let decoded = try? JSONDecoder().decode(SongsEnvelope.self, from: dataResp.data),
+              let first = decoded.data.first(where: { $0.playParameters != nil }) ?? decoded.data.first
+        else {
+            return nil
+        }
+        let summary = mapSong(first)
+        return (summary.id, summary, first.artwork?.url(width: 224, height: 224))
+    }
+
+    private nonisolated static func mapSong(_ song: Song) -> TrackSummary {
+        TrackSummary(
             id: song.id.rawValue,
             kind: "song",
             title: song.title,
@@ -251,15 +853,15 @@ public actor MusicKitMusicService: MusicService {
             playable: song.playParameters != nil,
             explicit: song.contentRating == .explicit
         )
-        let player = ApplicationMusicPlayer.shared
-        let usedStoreDescriptor = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: [song.id.rawValue])
-        if !usedStoreDescriptor {
-            player.queue = [song]
-        }
-        try await player.play()
-        return summary
     }
-    #endif
+
+    private func extractEntryArtworkURL(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> URL? {
+        guard let entry else { return nil }
+        if case .some(.song(let song)) = entry.item {
+            return song.artwork?.url(width: 224, height: 224)
+        }
+        return entry.artwork?.url(width: 224, height: 224)
+    }
 
     private func ensureAuthorizedIfPossible() async -> MusicAuthorization.Status {
         let current = MusicAuthorization.currentStatus
@@ -283,34 +885,26 @@ public actor MusicKitMusicService: MusicService {
         }
     }
 
-    private func mapEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
-        guard let entry else { return nil }
-        switch entry.item {
-        case .song(let song):
-            return TrackSummary(
-                id: song.id.rawValue,
-                kind: "song",
-                title: song.title,
-                artist: song.artistName,
-                album: song.albumTitle ?? "",
-                duration_s: Int((song.duration ?? 0).rounded()),
-                url: song.url?.absoluteString,
-                playable: song.playParameters != nil,
-                explicit: song.contentRating == .explicit
-            )
-        default:
-            return TrackSummary(
-                id: entry.id,
-                kind: "entry",
-                title: entry.title,
-                artist: entry.subtitle ?? "",
-                album: "",
-                duration_s: 0,
-                url: nil,
-                playable: true,
-                explicit: false
-            )
+    private func mapHydratedSongEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
+        guard let entry, case .some(.song(let song)) = entry.item else {
+            return nil
         }
+        return Self.mapSong(song)
+    }
+
+    private func mapFallbackEntry(_ entry: ApplicationMusicPlayer.Queue.Entry?) -> TrackSummary? {
+        guard let entry, !entry.title.isEmpty else { return nil }
+        return TrackSummary(
+            id: entry.id,
+            kind: "song",
+            title: entry.title,
+            artist: entry.subtitle ?? "",
+            album: "",
+            duration_s: 0,
+            url: nil,
+            playable: true,
+            explicit: false
+        )
     }
 
     private func describeAuth(_ status: MusicAuthorization.Status) -> String {
