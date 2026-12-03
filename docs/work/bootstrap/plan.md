@@ -20,7 +20,7 @@
 在项目根目录运行 `make build` 与 `make test`，可在 `build/` 内完成双模式可执行文件构建，并在 `--stdio --fake-music` 下跑通最小握手与工具枚举测试，不污染 `~/Library/Developer/Xcode/DerivedData` 或全局 AI 客户端配置。
 
 ## 验收标准 Acceptance
-- [ ] PRD 与两份 M0 任务单已归档至 `Docs/`，提交中无任何令牌、个人资料库数据或 `/Users/...` 本机绝对路径。
+- [ ] PRD 与两份 M0 任务单已归档至 `docs/`，提交中无任何令牌、个人资料库数据或 `/Users/...` 本机绝对路径。
 - [ ] `AGENTS.md` 包含 PRD 9.3 全部项目边界且完整保留 SDM 规则块；`.gitignore` 包含 `build/`、`.codex/config.toml`、`.agents/mcp_config.json`。
 - [ ] `AgentDJ` 同一个可执行文件支持菜单栏常驻模式与 `--stdio` 模式（`LSUIElement = YES`、开启 App Sandbox、依赖仅为官方 Swift MCP SDK 0.12.1）。
 - [ ] `bash .agents/skills/sdm/scripts/verify.sh` 本地与 GitHub Actions `macos-15` CI 均全部通过。

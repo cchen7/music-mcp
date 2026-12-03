@@ -14,7 +14,7 @@ build/
 .build/
 .swiftpm/
 *.xcodeproj/xcuserdata/
-*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcodeproj/project.xcworkspace/
 .codex/config.toml
 .agents/mcp_config.json
 Config/Local.xcconfig

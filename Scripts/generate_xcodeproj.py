@@ -287,11 +287,26 @@ SCHEME_CONTENT = """<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def main() -> None:
+def main() -> int:
+    import sys
+
+    if "--check" in sys.argv[1:]:
+        ok = (
+            PBXPROJ.is_file()
+            and SCHEME_FILE.is_file()
+            and PBXPROJ.read_text(encoding="utf-8") == PBX_CONTENT
+            and SCHEME_FILE.read_text(encoding="utf-8") == SCHEME_CONTENT
+        )
+        if not ok:
+            print("AgentDJ.xcodeproj is out of sync; run `make generate`.", file=sys.stderr)
+            return 1
+        return 0
+
     SCHEME_DIR.mkdir(parents=True, exist_ok=True)
     PBXPROJ.write_text(PBX_CONTENT, encoding="utf-8")
     SCHEME_FILE.write_text(SCHEME_CONTENT, encoding="utf-8")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

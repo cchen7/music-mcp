@@ -78,7 +78,11 @@ def main() -> int:
     finally:
         if proc.stdin:
             proc.stdin.close()
-        proc.wait(timeout=5)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     print("stdio smoke check passed")
     return 0
