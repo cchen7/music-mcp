@@ -16,7 +16,11 @@ private final class ResidentController: @unchecked Sendable {
         let effectiveFake: Bool = {
             #if DEBUG
             let flagURL = directoryURL.appendingPathComponent("fake-music.flag")
-            return useFakeMusic || FileManager.default.fileExists(atPath: flagURL.path)
+            let hadFlag = FileManager.default.fileExists(atPath: flagURL.path)
+            if hadFlag {
+                try? FileManager.default.removeItem(at: flagURL)
+            }
+            return useFakeMusic || hadFlag
             #else
             return false
             #endif
@@ -209,7 +213,6 @@ enum AgentDJEntrypoint {
                 .deletingLastPathComponent()
 
         if maybeAppURL.pathExtension == "app" {
-            let client = InternalChannelClient(directoryURL: ipcDir)
             let useSeparateInstance = (ipcDir.standardizedFileURL != InternalChannelPaths.defaultDirectory().standardizedFileURL)
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
@@ -217,18 +220,7 @@ enum AgentDJEntrypoint {
             config.createsNewApplicationInstance = useSeparateInstance
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: config)
-                for _ in 0..<25 {
-                    if client.ping() { return }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                if !useSeparateInstance {
-                    let freshConfig = NSWorkspace.OpenConfiguration()
-                    freshConfig.activates = false
-                    freshConfig.addsToRecentItems = false
-                    freshConfig.createsNewApplicationInstance = true
-                    _ = try await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: freshConfig)
-                    return
-                }
+                return
             } catch {
                 FileHandle.standardError.write(Data("NSWorkspace openApplication error: \(error)\n".utf8))
             }

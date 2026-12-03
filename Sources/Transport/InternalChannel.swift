@@ -306,6 +306,7 @@ public final class InternalChannelServer: @unchecked Sendable {
             }
             var noSigPipe: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            configureSocketTimeouts(fd: clientFD, seconds: 5)
             Task.detached { [weak self] in
                 guard let self else {
                     Darwin.close(clientFD)
@@ -427,6 +428,7 @@ public struct InternalChannelClient: Sendable {
 
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        configureSocketTimeouts(fd: fd, seconds: 5)
 
         var addr = try makeSockAddrUn(path: socketPath)
         let addrLen = socklen_t(MemoryLayout<sockaddr_un>.size)
@@ -560,6 +562,12 @@ public struct ResidentAutoLauncher: Sendable {
             ).toCallToolResult()
         }
     }
+}
+
+private func configureSocketTimeouts(fd: Int32, seconds: Int) {
+    var tv = timeval(tv_sec: seconds, tv_usec: 0)
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 }
 
 private func makeSockAddrUn(path: String) throws -> sockaddr_un {
