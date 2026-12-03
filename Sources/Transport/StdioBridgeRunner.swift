@@ -1,7 +1,45 @@
+import Darwin
 import Foundation
 import MCP
 import MCPCore
 import Music
+
+public enum MCPCompatNormalizer {
+    /// Works around modelcontextprotocol/swift-sdk 0.12.1 typing Client.Capabilities.experimental
+    /// as `[String: String]?` instead of MCP's `Record<string, object>` (which rejects Codex CLI 0.172.0).
+    public static func normalizeIncomingFrame(_ data: Data) -> Data {
+        guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (root["method"] as? String) == "initialize",
+              var params = root["params"] as? [String: Any],
+              var capabilities = params["capabilities"] as? [String: Any],
+              let experimental = capabilities["experimental"] as? [String: Any]
+        else {
+            return data
+        }
+
+        var coerced: [String: String] = [:]
+        var mutated = false
+        for (key, value) in experimental {
+            if let str = value as? String {
+                coerced[key] = str
+            } else if JSONSerialization.isValidJSONObject(value),
+                      let json = try? JSONSerialization.data(withJSONObject: value),
+                      let jsonStr = String(data: json, encoding: .utf8)
+            {
+                coerced[key] = jsonStr
+                mutated = true
+            } else {
+                coerced[key] = String(describing: value)
+                mutated = true
+            }
+        }
+        guard mutated else { return data }
+        capabilities["experimental"] = coerced
+        params["capabilities"] = capabilities
+        root["params"] = params
+        return (try? JSONSerialization.data(withJSONObject: root)) ?? data
+    }
+}
 
 public actor ClientHandshakeRecorder {
     public private(set) var lastClientInfo: Client.Info?
@@ -88,11 +126,69 @@ public enum MCPServerFactory {
     ) async throws {
         let recorder = ClientHandshakeRecorder()
         let server = await makeServer(recorder: recorder, callHandler: callHandler)
-        let transport = StdioTransport()
-        try await server.start(transport: transport) { clientInfo, _ in
+        let (bridgeSide, serverSide) = await InMemoryTransport.createConnectedPair()
+        try await bridgeSide.connect()
+        try await server.start(transport: serverSide) { clientInfo, _ in
             await recorder.record(clientInfo)
         }
-        await server.waitUntilCompleted()
+
+        let outboundTask = Task {
+            do {
+                for try await payload in await bridgeSide.receive() {
+                    var framed = payload
+                    if framed.last != 0x0A {
+                        framed.append(0x0A)
+                    }
+                    framed.withUnsafeBytes { rawBuf in
+                        guard let base = rawBuf.baseAddress else { return }
+                        var written = 0
+                        while written < rawBuf.count {
+                            let n = Darwin.write(STDOUT_FILENO, base.advanced(by: written), rawBuf.count - written)
+                            if n <= 0 { break }
+                            written += n
+                        }
+                    }
+                }
+            } catch {}
+        }
+
+        let (stdinLines, stdinContinuation) = AsyncStream<Data>.makeStream()
+        let readerThread = Thread {
+            var buffer = Data()
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let n = Darwin.read(STDIN_FILENO, &chunk, chunk.count)
+                if n > 0 {
+                    buffer.append(contentsOf: chunk[0..<n])
+                    while let nlIndex = buffer.firstIndex(of: 0x0A) {
+                        let line = Data(buffer[buffer.startIndex..<nlIndex])
+                        buffer.removeSubrange(buffer.startIndex...nlIndex)
+                        if !line.isEmpty {
+                            stdinContinuation.yield(line)
+                        }
+                    }
+                } else if n == 0 {
+                    if !buffer.isEmpty {
+                        stdinContinuation.yield(buffer)
+                    }
+                    break
+                } else if errno != EINTR {
+                    break
+                }
+            }
+            stdinContinuation.finish()
+        }
+        readerThread.name = "dev.agentdj.stdio.reader"
+        readerThread.start()
+
+        for await rawLine in stdinLines {
+            let normalized = MCPCompatNormalizer.normalizeIncomingFrame(rawLine)
+            try? await bridgeSide.send(normalized)
+        }
+
+        await bridgeSide.disconnect()
+        await server.stop()
+        _ = await outboundTask.result
     }
 
     public static func runStdio(

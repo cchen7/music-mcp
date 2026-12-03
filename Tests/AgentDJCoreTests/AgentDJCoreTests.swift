@@ -109,4 +109,39 @@ final class AgentDJCoreTests: XCTestCase {
         }
         XCTAssertTrue(errText.contains("INVALID_ARGUMENTS"))
     }
+
+    func testCodexInitializeWithObjectExperimentalCapabilitiesSucceeds() async throws {
+        let (bridgeSide, serverSide) = await InMemoryTransport.createConnectedPair()
+        let recorder = ClientHandshakeRecorder()
+        let fakeService = FakeMusicService()
+        let server = await MCPServerFactory.makeServer(recorder: recorder) { params, _ in
+            await ToolDispatcher.execute(params: params, service: fakeService)
+        }
+
+        try await bridgeSide.connect()
+        try await server.start(transport: serverSide) { clientInfo, _ in
+            await recorder.record(clientInfo)
+        }
+
+        let codexRawInit = Data(
+            #"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{"experimental":{"codex/auth-change":{}},"elicitation":{"form":{},"url":{}}},"clientInfo":{"name":"codex-mcp-client","title":"Codex","version":"0.172.0"}}}"#
+                .utf8
+        )
+        let normalized = MCPCompatNormalizer.normalizeIncomingFrame(codexRawInit)
+        try await bridgeSide.send(normalized)
+
+        var iterator = await bridgeSide.receive().makeAsyncIterator()
+        let nextReply = try await iterator.next()
+        let reply = try XCTUnwrap(nextReply)
+        let replyObj = try XCTUnwrap(JSONSerialization.jsonObject(with: reply) as? [String: Any])
+        XCTAssertNil(replyObj["error"], "Expected initialize success, got \(replyObj)")
+        XCTAssertNotNil(replyObj["result"])
+
+        let recorded = await recorder.lastClientInfo
+        XCTAssertEqual(recorded?.name, "codex-mcp-client")
+        XCTAssertEqual(recorded?.version, "0.172.0")
+
+        await bridgeSide.disconnect()
+        await server.stop()
+    }
 }

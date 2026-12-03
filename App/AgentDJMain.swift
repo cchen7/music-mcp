@@ -38,12 +38,8 @@ private final class ResidentController: @unchecked Sendable {
             service: musicService,
             onShutdownRequested: { [weak self] in
                 self?.stop()
-                DispatchQueue.main.async {
-                    if NSApp != nil {
-                        NSApplication.shared.terminate(nil)
-                    } else {
-                        Foundation.exit(0)
-                    }
+                DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(50)) {
+                    Foundation.exit(0)
                 }
             }
         )
@@ -201,12 +197,24 @@ enum AgentDJEntrypoint {
            maybeAppURL.pathExtension == "app",
            ProcessInfo.processInfo.environment["CI"] != "true"
         {
+            let client = InternalChannelClient(directoryURL: ipcDir)
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             config.addsToRecentItems = false
             config.createsNewApplicationInstance = false
             if (try? await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: config)) != nil {
-                return
+                for _ in 0..<15 {
+                    if client.ping() { return }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                // Stale running instance had its socket removed; launch a fresh instance
+                let freshConfig = NSWorkspace.OpenConfiguration()
+                freshConfig.activates = false
+                freshConfig.addsToRecentItems = false
+                freshConfig.createsNewApplicationInstance = true
+                if (try? await NSWorkspace.shared.openApplication(at: maybeAppURL, configuration: freshConfig)) != nil {
+                    return
+                }
             }
         }
 

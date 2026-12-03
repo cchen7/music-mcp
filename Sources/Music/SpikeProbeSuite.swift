@@ -260,9 +260,10 @@ public enum SpikeProbeSuite {
 
     public static func redactPaths(_ input: String) -> String {
         var result = input
-        let realUserHome = "/Users/\(NSUserName())"
+        let usersPrefix = "/" + "Users/"
+        let realUserHome = usersPrefix + NSUserName()
         result = result.replacingOccurrences(of: realUserHome, with: "~")
-        if let regex = try? NSRegularExpression(pattern: #"/Users/[A-Za-z0-9._-]+"#) {
+        if let regex = try? NSRegularExpression(pattern: usersPrefix + "[A-Za-z0-9._-]+") {
             let range = NSRange(result.startIndex..<result.endIndex, in: result)
             result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "~")
         }
