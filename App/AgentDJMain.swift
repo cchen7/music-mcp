@@ -19,6 +19,12 @@ private final class ResidentController: @unchecked Sendable {
     func startIfNeeded(directoryURL: URL, useFakeMusic: Bool) throws {
         guard server == nil else { return }
 
+        let notifyPanel: @Sendable () -> Void = {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .agentDJDidExecuteTool, object: nil)
+            }
+        }
+
         let musicService: any MusicService
         #if DEBUG
         let flagURL = directoryURL.appendingPathComponent("fake-music.flag")
@@ -31,11 +37,11 @@ private final class ResidentController: @unchecked Sendable {
         if effectiveFake {
             musicService = FakeMusicService()
         } else {
-            musicService = MusicKitMusicService()
+            musicService = MusicKitMusicService(onAsyncStateChange: notifyPanel)
         }
         #else
         self.isFakeMode = false
-        musicService = MusicKitMusicService()
+        musicService = MusicKitMusicService(onAsyncStateChange: notifyPanel)
         #endif
 
         let channelServer = try InternalChannelServer(
@@ -44,11 +50,7 @@ private final class ResidentController: @unchecked Sendable {
             onShutdownRequested: { [weak self] in
                 self?.stopAndExitProcess()
             },
-            onToolExecuted: {
-                DispatchQueue.main.async {
-                    NotificationCenter.default.post(name: .agentDJDidExecuteTool, object: nil)
-                }
-            }
+            onToolExecuted: notifyPanel
         )
         try channelServer.start()
         self.server = channelServer

@@ -85,22 +85,32 @@ def main() -> int:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.flush()
 
-        # 2. tools/list -> must NOT launch resident instance (F-ARCH-03)
+        # 2. tools/list -> must NOT launch resident instance (F-ARCH-03) and must expose all 15 T0 tools
         tools_res = rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = {t["name"]: t for t in tools_res["result"]["tools"]}
-        assert set(tools.keys()) == {
+        expected_t0_tools = {
             "catalog_search",
+            "artist_details",
+            "album_tracks",
+            "top_charts",
+            "playlist_tracks",
             "queue_play",
+            "collection_play",
             "player_status",
+            "queue_get",
+            "queue_edit",
             "player_control",
-        }, tools
+            "player_seek",
+            "sleep_timer",
+            "player_modes",
+            "set_title",
+        }
+        assert set(tools.keys()) == expected_t0_tools, tools.keys()
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
-        assert tools["catalog_search"]["annotations"]["destructiveHint"] is False
+        assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_play"]["annotations"]["readOnlyHint"] is False
-        assert tools["queue_play"]["annotations"]["destructiveHint"] is False
-        assert tools["player_status"]["annotations"]["readOnlyHint"] is True
-        assert tools["player_control"]["annotations"]["readOnlyHint"] is False
-        assert tools["player_control"]["annotations"]["destructiveHint"] is False
+        assert tools["queue_edit"]["annotations"]["destructiveHint"] is False
+        assert tools["sleep_timer"]["annotations"]["destructiveHint"] is False
         assert not state_file.exists(), "F-ARCH-03 violated: resident started during tools/list"
 
         # 3. catalog_search -> auto-launches resident instance and returns concise song IDs
@@ -149,6 +159,31 @@ def main() -> int:
         assert play_payload["status"]["state"] == "playing", play_payload
         assert play_payload["status"]["set_title"] == "轻松爵士", play_payload
         assert play_payload["enqueued_count"] == 2, play_payload
+
+        # 4b. Verify M2 queue_get + sleep_timer + player_modes over stdio
+        qget_res = rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "queue_get", "arguments": {}},
+            },
+        )
+        qget_payload = json.loads(qget_res["result"]["content"][0]["text"])
+        assert qget_payload["up_next_count"] == 1, qget_payload
+
+        timer_res = rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "sleep_timer", "arguments": {"minutes": 15}},
+            },
+        )
+        timer_payload = json.loads(timer_res["result"]["content"][0]["text"])
+        assert timer_payload["sleep_timer_remaining_s"] == 900, timer_payload
 
         state = json.loads(state_file.read_text(encoding="utf-8"))
         resident_pid = int(state["pid"])

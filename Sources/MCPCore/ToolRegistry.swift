@@ -105,7 +105,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "0.2.0"
+    public static let serverVersion = "0.3.0"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25
@@ -241,15 +241,37 @@ public enum ToolCatalog {
 
     public static let allTools: [Tool] = [
         catalogSearch,
+        artistDetails,
+        albumTracks,
+        topCharts,
+        playlistTracks,
         queuePlay,
+        collectionPlay,
         playerStatus,
-        playerControl
+        queueGet,
+        queueEdit,
+        playerControl,
+        playerSeek,
+        sleepTimer,
+        playerModes,
+        setTitleTool
     ]
 
     public static let permissionTiers: [String: PermissionTier] = [
         catalogSearch.name: .t0,
+        artistDetails.name: .t0,
+        albumTracks.name: .t0,
+        topCharts.name: .t0,
+        playlistTracks.name: .t0,
         queuePlay.name: .t0,
+        collectionPlay.name: .t0,
         playerStatus.name: .t0,
-        playerControl.name: .t0
+        queueGet.name: .t0,
+        queueEdit.name: .t0,
+        playerControl.name: .t0,
+        playerSeek.name: .t0,
+        sleepTimer.name: .t0,
+        playerModes.name: .t0,
+        setTitleTool.name: .t0
     ]
 }

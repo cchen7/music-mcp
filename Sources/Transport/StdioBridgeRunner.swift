@@ -58,6 +58,7 @@ public enum ToolDispatcher {
         clientInfo: Client.Info? = nil
     ) async -> CallTool.Result {
         do {
+            let displayClient = ClientDisplayName.format(clientInfo?.name)
             switch params.name {
             case ToolCatalog.catalogSearch.name:
                 let parsed = try parseCatalogSearchArguments(params.arguments)
@@ -68,9 +69,41 @@ public enum ToolDispatcher {
                 )
                 return try encodeSuccess(response)
 
+            case ToolCatalog.artistDetails.name:
+                let parsed = try M2ToolArgumentParsers.parseArtistDetails(params.arguments)
+                let response = try await service.artistDetails(
+                    artistID: parsed.artistID,
+                    artistName: parsed.artistName,
+                    include: parsed.include,
+                    limitPerSection: parsed.limitPerSection
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.albumTracks.name:
+                let albumID = try M2ToolArgumentParsers.parseAlbumTracks(params.arguments)
+                let response = try await service.albumTracks(albumID: albumID)
+                return try encodeSuccess(response)
+
+            case ToolCatalog.topCharts.name:
+                let parsed = try M2ToolArgumentParsers.parseTopCharts(params.arguments)
+                let response = try await service.topCharts(
+                    kinds: parsed.kinds,
+                    types: parsed.types,
+                    genreID: parsed.genreID,
+                    limit: parsed.limit
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.playlistTracks.name:
+                let parsed = try M2ToolArgumentParsers.parsePlaylistTracks(params.arguments)
+                let response = try await service.playlistTracks(
+                    playlistID: parsed.playlistID,
+                    limit: parsed.limit
+                )
+                return try encodeSuccess(response)
+
             case ToolCatalog.queuePlay.name:
                 let parsed = try parseQueuePlayArguments(params.arguments)
-                let displayClient = ClientDisplayName.format(clientInfo?.name)
                 let response = try await service.queuePlay(
                     songIDs: parsed.songIDs,
                     position: parsed.position,
@@ -79,9 +112,38 @@ public enum ToolDispatcher {
                 )
                 return try encodeSuccess(response)
 
+            case ToolCatalog.collectionPlay.name:
+                let parsed = try M2ToolArgumentParsers.parseCollectionPlay(params.arguments)
+                let response = try await service.collectionPlay(
+                    id: parsed.id,
+                    kind: parsed.kind,
+                    shuffle: parsed.shuffle,
+                    setTitle: parsed.setTitle,
+                    clientName: displayClient
+                )
+                return try encodeSuccess(response)
+
             case ToolCatalog.playerStatus.name:
                 let snapshot = try await service.playerStatus()
                 return try encodeSuccess(snapshot)
+
+            case ToolCatalog.queueGet.name:
+                let parsed = try M2ToolArgumentParsers.parseQueueGet(params.arguments)
+                let response = try await service.queueGet(
+                    includeHistory: parsed.includeHistory,
+                    limit: parsed.limit
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.queueEdit.name:
+                let parsed = try M2ToolArgumentParsers.parseQueueEdit(params.arguments)
+                let response = try await service.queueEdit(
+                    action: parsed.action,
+                    entryIDs: parsed.entryIDs,
+                    toIndex: parsed.toIndex,
+                    clientName: displayClient
+                )
+                return try encodeSuccess(response)
 
             case ToolCatalog.playerControl.name:
                 guard let rawAction = params.arguments?["action"]?.stringValue,
@@ -94,6 +156,29 @@ public enum ToolDispatcher {
                     ).toCallToolResult()
                 }
                 let snapshot = try await service.playerControl(action: action)
+                return try encodeSuccess(snapshot)
+
+            case ToolCatalog.playerSeek.name:
+                let seconds = try M2ToolArgumentParsers.parsePlayerSeek(params.arguments)
+                let snapshot = try await service.playerSeek(seconds: seconds)
+                return try encodeSuccess(snapshot)
+
+            case ToolCatalog.sleepTimer.name:
+                let cmd = try M2ToolArgumentParsers.parseSleepTimer(params.arguments)
+                let snapshot = try await service.sleepTimer(command: cmd)
+                return try encodeSuccess(snapshot)
+
+            case ToolCatalog.playerModes.name:
+                let parsed = try M2ToolArgumentParsers.parsePlayerModes(params.arguments)
+                let snapshot = try await service.playerModes(
+                    shuffle: parsed.shuffle,
+                    repeatMode: parsed.repeatMode
+                )
+                return try encodeSuccess(snapshot)
+
+            case ToolCatalog.setTitleTool.name:
+                let title = try M2ToolArgumentParsers.parseSetTitle(params.arguments)
+                let snapshot = try await service.setTitle(title, clientName: displayClient)
                 return try encodeSuccess(snapshot)
 
             default:
@@ -175,9 +260,7 @@ public enum ToolDispatcher {
 
         var limit = ToolCatalog.defaultSearchLimitPerType
         if let rawLimitVal = args?["limit_per_type"], !rawLimitVal.isNull {
-            let parsedInt: Int? = rawLimitVal.intValue ?? rawLimitVal.doubleValue.flatMap {
-                $0.rounded() == $0 ? Int($0) : nil
-            }
+            let parsedInt = M2ToolArgumentParsers.parseInt(rawLimitVal)
             guard let intLimit = parsedInt,
                   (1...ToolCatalog.maxSearchLimitPerType).contains(intLimit)
             else {
