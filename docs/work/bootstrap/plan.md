@@ -5,7 +5,7 @@
 建立符合本机边界与 SDM 规范的 macOS 沙盒菜单栏 + `--stdio` 双模式最小可构建/可测试工程骨架，归档项目文档并打通本地与 macOS CI 的自动验证入口。
 
 ## 范围 Scope
-- 归档 `AgentDJ_PRD_v0.3.md`、`AgentDJ_M0_TaskSheet_Dev.md`、`AgentDJ_M0_TaskSheet_Review.md` 至 `Docs/`（保留根目录整洁），建立 `Docs/ADR/` 目录。
+- 归档 `AgentDJ_PRD_v0.3.md`、`AgentDJ_M0_TaskSheet_Dev.md`、`AgentDJ_M0_TaskSheet_Review.md` 至 `docs/`（macOS APFS 默认大小写不敏感，与 SDM `docs/work/` 统一在 `docs/` 下），建立 `docs/ADR/` 目录。
 - 在不覆盖现有 SDM 规则段落的前提下，将 PRD 9.3 要求的项目级工程边界补入 `AGENTS.md` 的 `## Project` 段落。
 - 更新 `.gitignore`（忽略 `build/`、`.codex/config.toml`、`.agents/mcp_config.json`、`Config/Local.xcconfig` 及构建缓存）。
 - 提供确定性 Xcode 工程生成脚本（无需全局安装 Homebrew 工具即可生成 `AgentDJ.xcodeproj`）及 Swift Package 模块（`MCPCore`、`Music`、`Transport`），接入官方 `modelcontextprotocol/swift-sdk`（`0.12.1`）。

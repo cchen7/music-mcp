@@ -8,3 +8,13 @@ Thumbs.db
 node_modules/
 .venv/
 __pycache__/
+
+# AgentDJ build artifacts & local client/signing configs (never commit)
+build/
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+.codex/config.toml
+.agents/mcp_config.json
+Config/Local.xcconfig
