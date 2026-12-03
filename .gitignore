@@ -9,6 +9,17 @@ node_modules/
 .venv/
 __pycache__/
 
+# Agent instructions, skills & local design documents (local-only, not open-sourced)
+AGENTS.md
+agent.md
+CLAUDE.md
+claude.md
+.agents/
+.claude/
+.codex/
+docs/
+Docs/
+
 # AgentDJ build artifacts & local client/signing configs (never commit)
 build/
 .build/
@@ -16,6 +27,4 @@ build/
 Package.resolved
 *.xcodeproj/xcuserdata/
 *.xcodeproj/project.xcworkspace/
-.codex/config.toml
-.agents/mcp_config.json
 Config/Local.xcconfig
