@@ -1,4 +1,5 @@
 import Foundation
+import MCPCore
 @preconcurrency import MusicKit
 
 public struct SetEntry: Codable, Hashable, Sendable, Identifiable {
@@ -7,12 +8,14 @@ public struct SetEntry: Codable, Hashable, Sendable, Identifiable {
     public var artworkURL: URL?
     public var musicArtwork: Artwork?
     public let sourceClient: String?
+    public let isInserted: Bool
 
     private enum CodingKeys: String, CodingKey {
         case id
         case track
         case artworkURL
         case sourceClient
+        case isInserted
     }
 
     public init(
@@ -20,13 +23,15 @@ public struct SetEntry: Codable, Hashable, Sendable, Identifiable {
         track: TrackSummary,
         artworkURL: URL? = nil,
         musicArtwork: Artwork? = nil,
-        sourceClient: String? = nil
+        sourceClient: String? = nil,
+        isInserted: Bool = false
     ) {
         self.id = id
         self.track = track
         self.artworkURL = artworkURL
         self.musicArtwork = musicArtwork
-        self.sourceClient = sourceClient
+        self.sourceClient = ClientDisplayName.format(sourceClient)
+        self.isInserted = isInserted
     }
 }
 
@@ -36,6 +41,7 @@ public struct SetSession: Sendable {
     public private(set) var currentIndex: Int
     public private(set) var startedAt: Date?
     public private(set) var lastClientName: String?
+    public private(set) var lastModifiedAt: Date?
     public private(set) var isShuffleEnabled: Bool
     private var canonicalOrderIDs: [String]
 
@@ -45,13 +51,15 @@ public struct SetSession: Sendable {
         currentIndex: Int = 0,
         startedAt: Date? = nil,
         lastClientName: String? = nil,
+        lastModifiedAt: Date? = nil,
         isShuffleEnabled: Bool = false
     ) {
         self.title = title
         self.entries = entries
         self.currentIndex = entries.isEmpty ? 0 : min(max(0, currentIndex), entries.count - 1)
         self.startedAt = startedAt
-        self.lastClientName = lastClientName
+        self.lastClientName = ClientDisplayName.format(lastClientName)
+        self.lastModifiedAt = lastModifiedAt
         self.isShuffleEnabled = isShuffleEnabled
         self.canonicalOrderIDs = entries.map(\.id)
     }
@@ -115,10 +123,15 @@ public struct SetSession: Sendable {
         upNextEntries.reduce(0) { $0 + max(0, $1.track.duration_s) }
     }
 
-    public mutating func updateTitle(_ raw: String?, clientName: String? = nil) {
+    public mutating func updateTitle(_ raw: String?, clientName: String? = nil, now: Date = Date()) {
         self.title = normalizedTitle(raw)
-        if let clientName, !clientName.isEmpty {
-            self.lastClientName = clientName
+        recordMutation(clientName: clientName, now: now)
+    }
+
+    public mutating func recordMutation(clientName: String?, now: Date = Date()) {
+        if let formatted = ClientDisplayName.format(clientName) {
+            self.lastClientName = formatted
+            self.lastModifiedAt = now
         }
     }
 
@@ -255,9 +268,7 @@ public struct SetSession: Sendable {
         self.currentIndex = 0
         self.title = normalizedTitle(setTitle)
         self.startedAt = newEntries.isEmpty ? nil : now
-        if let clientName, !clientName.isEmpty {
-            self.lastClientName = clientName
-        }
+        recordMutation(clientName: clientName, now: now)
     }
 
     public mutating func insertNext(
@@ -271,9 +282,19 @@ public struct SetSession: Sendable {
             replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName, now: now)
             return
         }
+        let tagged = newEntries.map { item in
+            SetEntry(
+                id: item.id,
+                track: item.track,
+                artworkURL: item.artworkURL,
+                musicArtwork: item.musicArtwork,
+                sourceClient: clientName ?? item.sourceClient,
+                isInserted: true
+            )
+        }
         let insertionIndex = min(currentIndex + 1, entries.count)
-        entries.insert(contentsOf: newEntries, at: insertionIndex)
-        let newIDs = newEntries.map(\.id)
+        entries.insert(contentsOf: tagged, at: insertionIndex)
+        let newIDs = tagged.map(\.id)
         if let anchorID = entries.indices.contains(currentIndex) ? entries[currentIndex].id : nil,
            let canonIdx = canonicalOrderIDs.firstIndex(of: anchorID)
         {
@@ -284,9 +305,7 @@ public struct SetSession: Sendable {
         if let updatedTitle = normalizedTitle(setTitle) {
             self.title = updatedTitle
         }
-        if let clientName, !clientName.isEmpty {
-            self.lastClientName = clientName
-        }
+        recordMutation(clientName: clientName, now: now)
     }
 
     public mutating func appendEnd(
@@ -300,14 +319,22 @@ public struct SetSession: Sendable {
             replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName, now: now)
             return
         }
-        entries.append(contentsOf: newEntries)
-        canonicalOrderIDs.append(contentsOf: newEntries.map(\.id))
+        let tagged = newEntries.map { item in
+            SetEntry(
+                id: item.id,
+                track: item.track,
+                artworkURL: item.artworkURL,
+                musicArtwork: item.musicArtwork,
+                sourceClient: clientName ?? item.sourceClient,
+                isInserted: true
+            )
+        }
+        entries.append(contentsOf: tagged)
+        canonicalOrderIDs.append(contentsOf: tagged.map(\.id))
         if let updatedTitle = normalizedTitle(setTitle) {
             self.title = updatedTitle
         }
-        if let clientName, !clientName.isEmpty {
-            self.lastClientName = clientName
-        }
+        recordMutation(clientName: clientName, now: now)
     }
 
     @discardableResult
@@ -341,6 +368,8 @@ public struct SetSession: Sendable {
         currentIndex = 0
         title = nil
         startedAt = nil
+        lastClientName = nil
+        lastModifiedAt = nil
     }
 
     public mutating func reconcileCurrentSongID(_ songID: String?, fallbackArtworkURL: URL? = nil) {

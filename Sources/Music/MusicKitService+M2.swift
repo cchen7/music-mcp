@@ -411,6 +411,9 @@ extension MusicKitMusicService {
             }
         }
 
+        if action != .clear {
+            session.recordMutation(clientName: clientName)
+        }
         let snap = computeAuthorizedSnapshot(auth: auth)
         await syncNowPlaying(snapshot: snap)
         return QueueEditResponse(

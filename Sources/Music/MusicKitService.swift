@@ -237,6 +237,7 @@ public actor MusicKitMusicService: MusicService {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool? = nil,
         clientName: String?
     ) async throws -> QueuePlayResponse {
         let auth = MusicAuthorization.currentStatus
@@ -291,7 +292,12 @@ public actor MusicKitMusicService: MusicService {
             if shouldStartFresh {
                 clearEndOfTrackSleepTimerIfNeeded()
                 player.state.shuffleMode = .off
-                session.replaceQueue(entries: newEntries, setTitle: setTitle, clientName: clientName)
+                session.replaceQueue(
+                    entries: newEntries,
+                    setTitle: setTitle,
+                    clientName: clientName,
+                    shuffle: shuffle
+                )
                 let queuedStoreIDs = session.entries.map(\.track.id)
                 let queuedViaStore = await CatalogStoreQueueBridge.setStoreQueue(storeIDs: queuedStoreIDs)
                 guard queuedViaStore else {
@@ -505,6 +511,8 @@ public actor MusicKitMusicService: MusicService {
             canPlayCatalog: lastKnownCanPlayCatalog,
             playbackState: snap.state,
             setTitle: snap.set_title,
+            lastClientName: snap.state == "stopped" ? nil : session.lastClientName,
+            lastModifiedAt: snap.state == "stopped" ? nil : session.lastModifiedAt,
             currentTrack: snap.current_track,
             currentArtworkURL: snap.state == "stopped" ? nil : artworkURL,
             currentMusicArtwork: snap.state == "stopped" ? nil : musicArt,

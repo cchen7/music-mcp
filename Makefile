@@ -4,7 +4,7 @@ SOURCE_PACKAGES ?= build/SourcePackages
 SWIFTPM_SCRATCH ?= build/swiftpm
 SWIFTPM_CACHE ?= build/swiftpm-cache
 
-.PHONY: generate build test
+.PHONY: generate build build-release test
 
 generate:
 	python3 Scripts/generate_xcodeproj.py
@@ -14,6 +14,17 @@ build:
 		-project AgentDJ.xcodeproj \
 		-scheme AgentDJ \
 		-configuration Debug \
+		-destination 'platform=macOS,arch=$(ARCH)' \
+		-derivedDataPath $(DERIVED_DATA) \
+		-clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
+		-quiet \
+		build
+
+build-release:
+	xcodebuild \
+		-project AgentDJ.xcodeproj \
+		-scheme AgentDJ \
+		-configuration Release \
 		-destination 'platform=macOS,arch=$(ARCH)' \
 		-derivedDataPath $(DERIVED_DATA) \
 		-clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \

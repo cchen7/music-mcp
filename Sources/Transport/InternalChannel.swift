@@ -68,6 +68,7 @@ public struct HandshakeRecord: Codable, Equatable, Sendable {
 public enum IPCRequestKind: String, Codable, Sendable {
     case ping
     case callTool = "call_tool"
+    case readResource = "read_resource"
     case notifyReopen = "notify_reopen"
     case recentHandshakes = "recent_handshakes"
     case playDemo = "play_demo"
@@ -86,6 +87,7 @@ public struct IPCRequest: Codable, Sendable {
     public let clientVersion: String?
     public let bridgeExecutablePath: String?
     public let toolName: String?
+    public let resourceURI: String?
     public let arguments: [String: Value]?
     public let sharingEnabled: Bool?
     public let changesEnabled: Bool?
@@ -98,6 +100,7 @@ public struct IPCRequest: Codable, Sendable {
         clientVersion: String? = nil,
         bridgeExecutablePath: String? = nil,
         toolName: String? = nil,
+        resourceURI: String? = nil,
         arguments: [String: Value]? = nil,
         sharingEnabled: Bool? = nil,
         changesEnabled: Bool? = nil,
@@ -109,6 +112,7 @@ public struct IPCRequest: Codable, Sendable {
         self.clientVersion = clientVersion
         self.bridgeExecutablePath = bridgeExecutablePath
         self.toolName = toolName
+        self.resourceURI = resourceURI
         self.arguments = arguments
         self.sharingEnabled = sharingEnabled
         self.changesEnabled = changesEnabled
@@ -121,6 +125,7 @@ public struct IPCResponse: Codable, Sendable {
     public let errorCode: String?
     public let errorMessage: String?
     public let toolResult: CallTool.Result?
+    public let resourceResult: ReadResource.Result?
     public let handshakes: [HandshakeRecord]?
     public let permissionSnapshot: PermissionSnapshot?
     public let connectionSnapshot: ConnectionSnapshot?
@@ -132,6 +137,7 @@ public struct IPCResponse: Codable, Sendable {
         errorCode: String? = nil,
         errorMessage: String? = nil,
         toolResult: CallTool.Result? = nil,
+        resourceResult: ReadResource.Result? = nil,
         handshakes: [HandshakeRecord]? = nil,
         permissionSnapshot: PermissionSnapshot? = nil,
         connectionSnapshot: ConnectionSnapshot? = nil,
@@ -142,6 +148,7 @@ public struct IPCResponse: Codable, Sendable {
         self.errorCode = errorCode
         self.errorMessage = errorMessage
         self.toolResult = toolResult
+        self.resourceResult = resourceResult
         self.handshakes = handshakes
         self.permissionSnapshot = permissionSnapshot
         self.connectionSnapshot = connectionSnapshot
@@ -169,6 +176,10 @@ public enum InternalChannelPaths {
 
     public static func connectionStateFileURL(in directory: URL) -> URL {
         directory.appendingPathComponent("connection.json", isDirectory: false)
+    }
+
+    public static func generalPreferencesFileURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("preferences.json", isDirectory: false)
     }
 }
 
@@ -344,6 +355,10 @@ public final class InternalChannelServer: @unchecked Sendable {
         stop()
     }
 
+    public func recentHandshakesSnapshot() async -> [HandshakeRecord] {
+        await handshakeStore.all()
+    }
+
     private func acceptLoop(listenFD: Int32) {
         while true {
             var clientAddr = sockaddr_un()
@@ -439,6 +454,36 @@ public final class InternalChannelServer: @unchecked Sendable {
             )
             sendResponse(IPCResponse(ok: true, toolResult: result, residentPID: getpid()), fd: fd)
             onToolExecuted?()
+
+        case .readResource:
+            let uri = request.resourceURI ?? ""
+            if let clientName = request.clientName {
+                await connectionCoordinator?.recordClientActivity(
+                    rawClientName: clientName,
+                    toolName: "resources/read",
+                    bridgeExecutablePath: request.bridgeExecutablePath
+                )
+            }
+            guard uri == MCPResourceCatalog.nowPlayingURI else {
+                sendResponse(
+                    IPCResponse(
+                        ok: false,
+                        errorCode: "INVALID_PARAMS",
+                        errorMessage: "Unknown resource URI '\(uri)'.",
+                        residentPID: getpid()
+                    ),
+                    fd: fd
+                )
+                return
+            }
+            let payload = await service.nowPlayingResourcePayload()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let json = String(data: (try? encoder.encode(payload)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+            let res = ReadResource.Result(
+                contents: [.text(json, uri: MCPResourceCatalog.nowPlayingURI, mimeType: "application/json")]
+            )
+            sendResponse(IPCResponse(ok: true, resourceResult: res, residentPID: getpid()), fd: fd)
 
         case .getConnectionState:
             #if DEBUG
@@ -692,6 +737,51 @@ public struct InternalChannelClient: Sendable {
         }
         return result
     }
+
+    public func readResource(
+        uri: String,
+        clientInfo: Client.Info?,
+        recordActivity: Bool = true
+    ) throws -> ReadResource.Result {
+        let state = try readStateFile()
+        let bridgePath: String = {
+            #if DEBUG
+            if let overridePath = ProcessInfo.processInfo.environment["AGENTDJ_TEST_BRIDGE_EXEC_PATH"],
+               !overridePath.isEmpty
+            {
+                return overridePath
+            }
+            #endif
+            return (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+                .resolvingSymlinksInPath()
+                .path
+        }()
+        let response = try sendRaw(
+            socketPath: state.socketPath,
+            request: IPCRequest(
+                token: state.token,
+                kind: .readResource,
+                clientName: recordActivity ? clientInfo?.name : nil,
+                clientVersion: recordActivity ? clientInfo?.version : nil,
+                bridgeExecutablePath: recordActivity ? bridgePath : nil,
+                resourceURI: uri
+            ),
+            timeoutSeconds: 15
+        )
+        if !response.ok {
+            if response.errorCode == "INVALID_PARAMS" {
+                throw MCPError.invalidParams(response.errorMessage ?? "Unknown resource URI")
+            }
+            if response.errorCode == "UNAUTHORIZED" {
+                throw InternalChannelError.unauthorized(response.errorMessage ?? "Unauthorized")
+            }
+            throw InternalChannelError.connectionFailed(response.errorMessage ?? "IPC error")
+        }
+        guard let result = response.resourceResult else {
+            throw InternalChannelError.malformedResponse
+        }
+        return result
+    }
 }
 
 public struct ResidentAutoLauncher: Sendable {
@@ -749,6 +839,42 @@ public struct ResidentAutoLauncher: Sendable {
                 hint: "Retry calling the tool once, or open AgentDJ manually."
             ).toCallToolResult()
         }
+    }
+
+    public func ensureRunningAndReadResource(
+        uri: String,
+        clientInfo: Client.Info?
+    ) async throws -> ReadResource.Result {
+        guard uri == MCPResourceCatalog.nowPlayingURI else {
+            throw MCPError.invalidParams("Unknown resource URI '\(uri)'. Available URI: \(MCPResourceCatalog.nowPlayingURI).")
+        }
+        let client = InternalChannelClient(directoryURL: directoryURL)
+        if !client.ping() {
+            try await launchHandler()
+            let deadline = ContinuousClock.now + .seconds(8)
+            var ready = false
+            while ContinuousClock.now < deadline {
+                if client.ping() {
+                    ready = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard ready else {
+                throw InternalChannelError.residentLaunchTimedOut
+            }
+        }
+        return try client.readResource(uri: uri, clientInfo: clientInfo, recordActivity: true)
+    }
+
+    public func pollNowPlayingJSONIfRunning() -> String? {
+        let client = InternalChannelClient(directoryURL: directoryURL)
+        guard client.ping(),
+              let res = try? client.readResource(uri: MCPResourceCatalog.nowPlayingURI, clientInfo: nil, recordActivity: false)
+        else {
+            return nil
+        }
+        return res.contents.first?.text
     }
 }
 

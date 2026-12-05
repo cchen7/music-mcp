@@ -1,0 +1,23 @@
+{
+  "sourceLanguage" : "zh-Hans",
+  "strings" : {
+    "NSAppleMusicUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AgentDJ needs access to Media & Apple Music to search the catalog, control playback, and access your library when you enable sharing."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AgentDJ 需要访问媒体与 Apple Music，以便替你的 AI 搜索曲库、控制播放，并在你开启权限时读取或添加资料库内容。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

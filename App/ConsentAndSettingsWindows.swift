@@ -63,6 +63,7 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
 
         let contentView = ConsentPromptView(
             prompt: prompt,
+            model: model,
             onAllow: { [weak model] in
                 model?.resolveConsent(.allow, for: prompt.id)
             },
@@ -95,7 +96,7 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
         newPanel.center()
 
         self.panel = newPanel
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         newPanel.makeKeyAndOrderFront(nil)
         newPanel.orderFrontRegardless()
     }
@@ -124,6 +125,7 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
 
 private struct ConsentPromptView: View {
     let prompt: ConsentPromptRequest
+    @ObservedObject var model: MenuBarPanelModel
     let onAllow: () -> Void
     let onLater: () -> Void
 
@@ -139,24 +141,38 @@ private struct ConsentPromptView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let s = model.strings
+        let displayClient = s.localizedClientName(prompt.clientName)
+        let displayIntent = s.localizedAuditIntent(toolName: prompt.toolName, rawSummary: prompt.intentSummary)
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
                 AgentDJBrandIcon(size: 52, cornerRadius: 11.8)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(
                         isWriteTier
-                            ? "「\(prompt.clientName)」想修改你的音乐资料库"
-                            : "「\(prompt.clientName)」想读取你的音乐资料库和收听记录"
+                            ? s.tr(
+                                "「\(displayClient)」想修改你的音乐资料库",
+                                "“\(displayClient)” Wants to Modify Your Music Library"
+                            )
+                            : s.tr(
+                                "「\(displayClient)」想读取你的音乐资料库和收听记录",
+                                "“\(displayClient)” Wants to Read Your Library & History"
+                            )
                     )
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
 
-                    Text("来自本机 · 工具 \(prompt.toolName) · \(prompt.intentSummary)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(
+                        s.tr(
+                            "来自本机 · 工具 \(prompt.toolName) · \(displayIntent)",
+                            "Local call · Tool \(prompt.toolName) · \(displayIntent)"
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -164,21 +180,27 @@ private struct ConsentPromptView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(
                     isWriteTier
-                        ? "开启「允许修改资料库」后，AI 可以："
-                        : "开启「共享资料库和收听记录」后，AI 可以读取："
+                        ? s.tr("开启「允许修改资料库」后，AI 可以：", "Enabling “Allow Library Changes” lets AI:")
+                        : s.tr("开启「共享资料库和收听记录」后，AI 可以读取：", "Enabling “Share Library & Listening History” lets AI read:")
                 )
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.primary)
 
                 if isWriteTier {
-                    bulletRow(symbol: "checkmark", text: "新建歌单、往歌单里加歌")
-                    bulletRow(symbol: "checkmark", text: "把歌曲加入资料库")
-                    bulletRow(symbol: "checkmark", text: "把歌曲标记为喜欢 / 不喜欢")
-                    bulletRow(symbol: "xmark", text: "不能删除或重命名任何内容（App 里没有这类功能）")
+                    bulletRow(symbol: "checkmark", text: s.tr("新建歌单、往歌单里加歌", "Create new playlists and append songs"))
+                    bulletRow(symbol: "checkmark", text: s.tr("把歌曲加入资料库", "Add songs to your library"))
+                    bulletRow(symbol: "checkmark", text: s.tr("把歌曲标记为喜欢 / 不喜欢", "Rate songs as loved or disliked"))
+                    bulletRow(
+                        symbol: "xmark",
+                        text: s.tr(
+                            "不能删除或重命名任何内容（App 里没有这类功能）",
+                            "Cannot delete or rename anything (no such capability exists in AgentDJ)"
+                        )
+                    )
                 } else {
-                    bulletRow(symbol: "checkmark", text: "资料库里的歌曲、专辑和艺人")
-                    bulletRow(symbol: "checkmark", text: "你的歌单和歌单里的歌")
-                    bulletRow(symbol: "checkmark", text: "最近播放和常听记录")
+                    bulletRow(symbol: "checkmark", text: s.tr("资料库里的歌曲、专辑和艺人", "Songs, albums, and artists in your library"))
+                    bulletRow(symbol: "checkmark", text: s.tr("你的歌单和歌单里的歌", "Your playlists and their tracks"))
+                    bulletRow(symbol: "checkmark", text: s.tr("最近播放和常听记录", "Recently played and heavy-rotation history"))
                 }
             }
             .padding(.horizontal, 12)
@@ -191,28 +213,42 @@ private struct ConsentPromptView: View {
 
             Text(
                 isWriteTier
-                    ? "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。该结果也会返回给 \(prompt.clientName) 的 AI 服务提供方。你随时可以在面板或设置里关闭。"
-                    : "这些信息会发送给 \(prompt.clientName) 及其背后的 AI 服务提供方。你随时可以在面板或设置里关闭。"
+                    ? s.tr(
+                        "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。该结果也会返回给 \(displayClient) 的 AI 服务提供方。你随时可以在面板或设置里关闭。",
+                        "Changes are saved to your Apple Music library and may sync across devices. Results are sent to \(displayClient)'s AI service provider. You can turn this off anytime."
+                    )
+                    : s.tr(
+                        "这些信息会发送给 \(displayClient) 及其背后的 AI 服务提供方。你随时可以在面板或设置里关闭。",
+                        "This data will be sent to \(displayClient) and its AI service provider. You can turn this off anytime in the panel or Settings."
+                    )
             )
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Text("\(remainingSeconds) 秒后自动选择「以后再说」")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                Text(
+                    s.tr(
+                        "\(remainingSeconds) 秒后自动选择「以后再说」",
+                        "Auto-selecting “Not Now” in \(remainingSeconds)s"
+                    )
+                )
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.tertiary)
 
                 Spacer()
 
                 HStack(spacing: 8) {
-                    Button("以后再说", action: onLater)
+                    Button(s.tr("以后再说", "Not Now"), action: onLater)
                         .buttonStyle(.bordered)
                         .keyboardShortcut(.cancelAction)
 
-                    Button(isWriteTier ? "允许修改" : "开启共享", action: onAllow)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.defaultAction)
+                    Button(
+                        isWriteTier ? s.tr("允许修改", "Allow Changes") : s.tr("开启共享", "Enable Sharing"),
+                        action: onAllow
+                    )
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                 }
             }
         }
@@ -252,12 +288,13 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
         super.init()
     }
 
-    func show(tab: AgentDJSettingsTab = .privacy, model: MenuBarPanelModel) {
+    func show(tab: AgentDJSettingsTab = .general, model: MenuBarPanelModel) {
         selectedTab = tab
         if let existing = window {
-            existing.title = tab.title
+            existing.title = model.strings.settingsTabTitle(tab)
             NSApplication.shared.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
+            existing.orderFrontRegardless()
             return
         }
 
@@ -271,7 +308,8 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
             defer: false
         )
         newWindow.isReleasedWhenClosed = false
-        newWindow.title = tab.title
+        newWindow.collectionBehavior = [.moveToActiveSpace]
+        newWindow.title = model.strings.settingsTabTitle(tab)
         newWindow.contentView = hosting
         newWindow.delegate = self
         newWindow.center()
@@ -279,10 +317,15 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
         self.window = newWindow
         NSApplication.shared.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
+        newWindow.orderFrontRegardless()
     }
 
     func updateWindowTitle(_ title: String) {
         window?.title = title
+    }
+
+    func refreshWindowTitle(model: MenuBarPanelModel) {
+        window?.title = model.strings.settingsTabTitle(selectedTab)
     }
 }
 
@@ -291,18 +334,20 @@ private struct AgentDJSettingsWindowView: View {
     @ObservedObject var controller: SettingsWindowController
 
     var body: some View {
+        let s = model.strings
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 ForEach(AgentDJSettingsTab.allCases) { tab in
                     let isSelected = controller.selectedTab == tab
+                    let tabLabel = s.settingsTabTitle(tab)
                     Button {
                         controller.selectedTab = tab
-                        controller.updateWindowTitle(tab.title)
+                        controller.updateWindowTitle(tabLabel)
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: tab.symbolName)
                                 .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
-                            Text(tab.title)
+                            Text(tabLabel)
                                 .font(.caption2.weight(isSelected ? .medium : .regular))
                         }
                         .foregroundStyle(isSelected ? .primary : .secondary)
@@ -315,6 +360,7 @@ private struct AgentDJSettingsWindowView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(tabLabel)
                 }
             }
             .padding(.top, 8)
@@ -324,46 +370,19 @@ private struct AgentDJSettingsWindowView: View {
 
             Group {
                 switch controller.selectedTab {
+                case .general:
+                    GeneralSettingsContentView(model: model)
                 case .privacy:
                     PrivacySettingsContentView(model: model)
-                case .general:
-                    placeholderSettingsTab(
-                        symbol: "gearshape",
-                        title: "通用设置",
-                        detail: "开机启动、语言与默认睡眠定时将在 M5 里程碑提供。"
-                    )
                 case .connection:
                     ConnectionSettingsContentView(model: model)
                 case .about:
-                    placeholderSettingsTab(
-                        symbol: "info.circle",
-                        title: "AgentDJ \(ToolCatalog.serverVersion)",
-                        detail: "本机 Apple Music MCP 播放器 · 无账号、无追踪、永不删除资料库内容。"
-                    )
+                    AboutSettingsContentView(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: 600, height: 470)
-    }
-
-    private func placeholderSettingsTab(symbol: String, title: String, detail: String) -> some View {
-        VStack(spacing: 8) {
-            Spacer()
-            Image(systemName: symbol)
-                .font(.system(size: 28))
-                .foregroundStyle(.secondary)
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(.primary)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 40)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -378,16 +397,17 @@ private struct PrivacySettingsContentView: View {
     }()
 
     var body: some View {
-        ScrollView {
+        let s = model.strings
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("给 AI 的权限")
+                Text(s.privacySectionHeader)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
                 VStack(spacing: 0) {
                     settingsPermissionRow(
-                        title: "共享资料库和收听记录",
-                        subtitle: "AI 可以读取你的歌单、资料库和最近播放",
+                        title: s.sharingTitle,
+                        subtitle: s.sharingSubtitle,
                         isOn: Binding(
                             get: { model.permissionSnapshot.sharingEnabled },
                             set: { model.setSharingEnabled($0) }
@@ -397,8 +417,8 @@ private struct PrivacySettingsContentView: View {
                     Divider()
 
                     settingsPermissionRow(
-                        title: "允许修改资料库",
-                        subtitle: "AI 可以新建歌单、添加歌曲、加入资料库和评分",
+                        title: s.changesTitle,
+                        subtitle: s.changesSubtitle,
                         isOn: Binding(
                             get: { model.permissionSnapshot.changesEnabled },
                             set: { model.setChangesEnabled($0) }
@@ -417,12 +437,12 @@ private struct PrivacySettingsContentView: View {
                 noDeleteInfoBanner
 
                 HStack {
-                    Text("最近的请求")
+                    Text(s.recentRequestsHeader)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Spacer()
                     if !model.permissionSnapshot.recentRequests.isEmpty {
-                        Button("清除记录") {
+                        Button(s.clearHistory) {
                             model.clearRecentPermissionRequests()
                         }
                         .buttonStyle(.plain)
@@ -435,7 +455,7 @@ private struct PrivacySettingsContentView: View {
                 VStack(spacing: 0) {
                     let entries = model.permissionSnapshot.recentRequests
                     if entries.isEmpty {
-                        Text("还没有权限请求记录")
+                        Text(s.emptyRecentRequests)
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -458,7 +478,7 @@ private struct PrivacySettingsContentView: View {
                         .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
                 )
 
-                Text("记录只保存在这台 Mac 上，最多 50 条。")
+                Text(s.localAuditFootnote)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -493,6 +513,7 @@ private struct PrivacySettingsContentView: View {
     }
 
     private var noDeleteInfoBanner: some View {
+        let s = model.strings
         let tintOpacity = colorScheme == .dark ? 0.20 : 0.10
         return HStack(alignment: .top, spacing: 9) {
             Image(systemName: "info.circle.fill")
@@ -501,10 +522,10 @@ private struct PrivacySettingsContentView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("没有删除功能")
+                Text(s.noDeleteBannerTitle)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
-                Text("AgentDJ 不提供删除或重命名的工具，任何 AI 都无法删除你的音乐或歌单。")
+                Text(s.noDeleteBannerBody)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -522,7 +543,11 @@ private struct PrivacySettingsContentView: View {
     }
 
     private func auditEntryRow(_ entry: ConsentAuditEntry) -> some View {
+        let s = model.strings
         let violetOpacity = colorScheme == .dark ? 0.22 : 0.12
+        let displayClient = s.localizedClientName(entry.clientName)
+        let displayAction = s.localizedAuditIntent(toolName: entry.toolName, rawSummary: entry.actionSummary)
+        let displayOutcome = s.localizedConsentOutcome(entry.outcome)
         return HStack(spacing: 10) {
             Text(Self.timeFormatter.string(from: entry.timestamp))
                 .font(.callout.monospacedDigit())
@@ -531,7 +556,7 @@ private struct PrivacySettingsContentView: View {
             HStack(spacing: 3) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 9, weight: .medium))
-                Text(entry.clientName)
+                Text(displayClient)
                     .font(.caption2.weight(.medium))
             }
             .foregroundStyle(Color("BrandViolet"))
@@ -542,13 +567,13 @@ private struct PrivacySettingsContentView: View {
                     .fill(Color("BrandViolet").opacity(violetOpacity))
             )
 
-            Text(entry.actionSummary)
+            Text(displayAction)
                 .font(.callout)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(entry.outcome.displayLabel)
+            Text(displayOutcome)
                 .font(.callout)
                 .foregroundStyle(entry.outcome == .allowed ? Color.green : Color.orange)
         }

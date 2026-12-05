@@ -192,6 +192,17 @@ public enum ToolDispatcher {
                 )
                 return try encodeSuccess(response)
 
+            case ToolCatalog.focusSession.name:
+                let parsed = try parseFocusSessionArguments(params.arguments)
+                let response = try await service.focusSession(
+                    queries: parsed.queries,
+                    durationMinutes: parsed.durationMinutes,
+                    setTitle: parsed.setTitle,
+                    shuffle: parsed.shuffle,
+                    clientName: displayClient
+                )
+                return try encodeSuccess(response)
+
             case ToolCatalog.playerStatus.name:
                 let snapshot = try await service.playerStatus()
                 return try encodeSuccess(snapshot)
@@ -533,6 +544,94 @@ public enum ToolDispatcher {
         return (songIDs, position, setTitle)
     }
 
+    private static func parseFocusSessionArguments(
+        _ args: [String: Value]?
+    ) throws -> (durationMinutes: Int, queries: [String], setTitle: String?, shuffle: Bool) {
+        guard let durationMinutes = M2ToolArgumentParsers.parseInt(args?["duration_minutes"]),
+              (1...240).contains(durationMinutes)
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'duration_minutes' must be an integer between 1 and 240.",
+                hint: "Pass duration_minutes (for example 50) to focus_session."
+            )
+        }
+
+        var queries: [String] = []
+        if let rawMood = args?["mood"], rawMood != .null {
+            guard let moodStr = rawMood.stringValue else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'mood' must be a string when provided.",
+                    hint: "Pass a mood/genre string such as '器乐 专注' or 'instrumental ambient'."
+                )
+            }
+            let trimmed = moodStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                queries.append(trimmed)
+            }
+        }
+
+        if let rawQueries = args?["queries"], rawQueries != .null {
+            guard let arr = rawQueries.arrayValue, (1...5).contains(arr.count) else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'queries' must be an array of 1 to 5 non-empty strings when provided.",
+                    hint: "Pass up to 5 search strings in 'queries'."
+                )
+            }
+            for item in arr {
+                guard let s = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty else {
+                    throw AgentDJToolError(
+                        code: .invalidArguments,
+                        message: "Each entry in 'queries' must be a non-empty string.",
+                        hint: "Remove empty strings from 'queries'."
+                    )
+                }
+                if !queries.contains(s) {
+                    queries.append(s)
+                }
+            }
+        }
+
+        if queries.isEmpty {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "focus_session requires 'mood' or 'queries' to describe what to play.",
+                hint: "Provide mood (e.g. '器乐 专注') or queries (e.g. ['ambient instrumental'])."
+            )
+        }
+        queries = Array(queries.prefix(5))
+
+        var setTitle = try M2ToolArgumentParsers.parseOptionalSetTitle(args)
+        if setTitle == nil,
+           let moodStr = args?["mood"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !moodStr.isEmpty
+        {
+            setTitle = String("专注 · \(moodStr)".prefix(ToolCatalog.maxSetTitleLength))
+        }
+
+        let shuffle = args?["shuffle"]?.boolValue ?? false
+        return (durationMinutes, queries, setTitle, shuffle)
+    }
+
+    public static func isNowPlayingMutatingTool(_ toolName: String) -> Bool {
+        switch toolName {
+        case ToolCatalog.queuePlay.name,
+             ToolCatalog.collectionPlay.name,
+             ToolCatalog.focusSession.name,
+             ToolCatalog.queueEdit.name,
+             ToolCatalog.playerControl.name,
+             ToolCatalog.playerSeek.name,
+             ToolCatalog.sleepTimer.name,
+             ToolCatalog.playerModes.name,
+             ToolCatalog.setTitleTool.name:
+            return true
+        default:
+            return false
+        }
+    }
+
     private static func encodeSuccess<T: Codable>(_ payload: T) throws -> CallTool.Result {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -546,35 +645,163 @@ public enum ToolDispatcher {
     }
 }
 
+public actor ResourceSubscriptionState {
+    private var subscribedURIs: Set<String> = []
+    private var lastObservedFingerprint: String?
+
+    public init() {}
+
+    public static func extractFingerprint(fromJSON json: String?) -> String? {
+        guard let json,
+              let data = json.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(NowPlayingResourcePayload.self, from: data)
+        else {
+            return nil
+        }
+        return payload.semanticFingerprint
+    }
+
+    public func subscribe(_ uri: String) {
+        subscribedURIs.insert(uri)
+    }
+
+    public func unsubscribe(_ uri: String) {
+        subscribedURIs.remove(uri)
+        if subscribedURIs.isEmpty {
+            lastObservedFingerprint = nil
+        }
+    }
+
+    public func isSubscribed(to uri: String) -> Bool {
+        subscribedURIs.contains(uri)
+    }
+
+    public func syncFingerprint(fromJSON json: String?) {
+        guard let fp = Self.extractFingerprint(fromJSON: json) else { return }
+        lastObservedFingerprint = fp
+    }
+
+    public func recordObservedNowPlaying(_ json: String?) -> Bool {
+        guard let fp = Self.extractFingerprint(fromJSON: json) else { return false }
+        defer { lastObservedFingerprint = fp }
+        guard let prev = lastObservedFingerprint else {
+            return false
+        }
+        return prev != fp
+    }
+}
+
 public enum MCPServerFactory {
     public static func makeServer(
         recorder: ClientHandshakeRecorder = ClientHandshakeRecorder(),
-        callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result
+        subscriptions: ResourceSubscriptionState = ResourceSubscriptionState(),
+        callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result,
+        readResourceHandler: (@Sendable (ReadResource.Parameters, Client.Info?) async throws -> ReadResource.Result)? = nil,
+        pollNowPlayingIfRunning: (@Sendable () -> String?)? = nil
     ) async -> Server {
         let server = Server(
             name: ToolCatalog.serverName,
             version: ToolCatalog.serverVersion,
-            capabilities: .init(tools: .init(listChanged: false))
+            capabilities: .init(
+                prompts: .init(listChanged: false),
+                resources: .init(subscribe: true, listChanged: false),
+                tools: .init(listChanged: false)
+            )
         )
         await server.withMethodHandler(ListTools.self) { _ in
             ListTools.Result(tools: ToolCatalog.allTools)
         }
+        await server.withMethodHandler(ListPrompts.self) { _ in
+            ListPrompts.Result(prompts: MCPPromptCatalog.allPrompts)
+        }
+        await server.withMethodHandler(GetPrompt.self) { params in
+            try MCPPromptCatalog.renderPrompt(params)
+        }
+        await server.withMethodHandler(ListResources.self) { _ in
+            ListResources.Result(resources: MCPResourceCatalog.allResources)
+        }
+        await server.withMethodHandler(ResourceSubscribe.self) { params in
+            guard params.uri == MCPResourceCatalog.nowPlayingURI else {
+                throw MCPError.invalidParams("Unknown resource URI '\(params.uri)'.")
+            }
+            await subscriptions.subscribe(params.uri)
+            if let pollNowPlayingIfRunning {
+                await subscriptions.syncFingerprint(fromJSON: pollNowPlayingIfRunning())
+            }
+            return Empty()
+        }
+        await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+            guard params.uri == MCPResourceCatalog.nowPlayingURI else {
+                throw MCPError.invalidParams("Unknown resource URI '\(params.uri)'.")
+            }
+            await subscriptions.unsubscribe(params.uri)
+            return Empty()
+        }
+        await server.withMethodHandler(ReadResource.self) { params in
+            guard params.uri == MCPResourceCatalog.nowPlayingURI else {
+                throw MCPError.invalidParams("Unknown resource URI '\(params.uri)'.")
+            }
+            if let readResourceHandler {
+                let info = await recorder.lastClientInfo
+                let res = try await readResourceHandler(params, info)
+                await subscriptions.syncFingerprint(fromJSON: res.contents.first?.text)
+                return res
+            }
+            throw MCPError.internalError("Resource reader is not configured.")
+        }
         await server.withMethodHandler(CallTool.self) { params in
             let info = await recorder.lastClientInfo
-            return await callHandler(params, info)
+            let result = await callHandler(params, info)
+            if result.isError != true,
+               ToolDispatcher.isNowPlayingMutatingTool(params.name),
+               await subscriptions.isSubscribed(to: MCPResourceCatalog.nowPlayingURI)
+            {
+                if let pollNowPlayingIfRunning {
+                    await subscriptions.syncFingerprint(fromJSON: pollNowPlayingIfRunning())
+                }
+                try? await server.notify(
+                    ResourceUpdatedNotification.message(.init(uri: MCPResourceCatalog.nowPlayingURI))
+                )
+            }
+            return result
         }
         return server
     }
 
     public static func runStdioWithHandler(
-        callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result
+        callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result,
+        readResourceHandler: (@Sendable (ReadResource.Parameters, Client.Info?) async throws -> ReadResource.Result)? = nil,
+        pollNowPlayingIfRunning: (@Sendable () -> String?)? = nil
     ) async throws {
         let recorder = ClientHandshakeRecorder()
-        let server = await makeServer(recorder: recorder, callHandler: callHandler)
+        let subscriptions = ResourceSubscriptionState()
+        let server = await makeServer(
+            recorder: recorder,
+            subscriptions: subscriptions,
+            callHandler: callHandler,
+            readResourceHandler: readResourceHandler,
+            pollNowPlayingIfRunning: pollNowPlayingIfRunning
+        )
         let (bridgeSide, serverSide) = await InMemoryTransport.createConnectedPair()
         try await bridgeSide.connect()
         try await server.start(transport: serverSide) { clientInfo, _ in
             await recorder.record(clientInfo)
+        }
+
+        let watchTask = Task {
+            guard let pollNowPlayingIfRunning else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { break }
+                if await subscriptions.isSubscribed(to: MCPResourceCatalog.nowPlayingURI) {
+                    let latest = pollNowPlayingIfRunning()
+                    if await subscriptions.recordObservedNowPlaying(latest) {
+                        try? await server.notify(
+                            ResourceUpdatedNotification.message(.init(uri: MCPResourceCatalog.nowPlayingURI))
+                        )
+                    }
+                }
+            }
         }
 
         let outboundTask = Task {
@@ -631,6 +858,7 @@ public enum MCPServerFactory {
             try? await bridgeSide.send(normalized)
         }
 
+        watchTask.cancel()
         await bridgeSide.disconnect()
         await server.stop()
         _ = await outboundTask.result
@@ -639,19 +867,31 @@ public enum MCPServerFactory {
     public static func runStdio(
         serviceProvider: @escaping @Sendable (Client.Info?) async throws -> any MusicService
     ) async throws {
-        try await runStdioWithHandler { params, clientInfo in
-            do {
+        try await runStdioWithHandler(
+            callHandler: { params, clientInfo in
+                do {
+                    let service = try await serviceProvider(clientInfo)
+                    return await ToolDispatcher.execute(params: params, service: service, clientInfo: clientInfo)
+                } catch let toolError as AgentDJToolError {
+                    return toolError.toCallToolResult()
+                } catch {
+                    return AgentDJToolError(
+                        code: .appUnavailable,
+                        message: "Failed to connect to AgentDJ resident app: \(error.localizedDescription)",
+                        hint: "Call the tool again to retry auto-launch, or open AgentDJ manually."
+                    ).toCallToolResult()
+                }
+            },
+            readResourceHandler: { params, clientInfo in
                 let service = try await serviceProvider(clientInfo)
-                return await ToolDispatcher.execute(params: params, service: service, clientInfo: clientInfo)
-            } catch let toolError as AgentDJToolError {
-                return toolError.toCallToolResult()
-            } catch {
-                return AgentDJToolError(
-                    code: .appUnavailable,
-                    message: "Failed to connect to AgentDJ resident app: \(error.localizedDescription)",
-                    hint: "Call the tool again to retry auto-launch, or open AgentDJ manually."
-                ).toCallToolResult()
+                let payload = await service.nowPlayingResourcePayload()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                let json = String(data: (try? encoder.encode(payload)) ?? Data("{}".utf8), encoding: .utf8) ?? "{}"
+                return ReadResource.Result(
+                    contents: [.text(json, uri: params.uri, mimeType: "application/json")]
+                )
             }
-        }
+        )
     }
 }

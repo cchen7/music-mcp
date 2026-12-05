@@ -65,6 +65,9 @@ final class MenuBarPanelModel: ObservableObject {
     @Published private(set) var uiState: ResidentUIState
     @Published private(set) var permissionSnapshot: PermissionSnapshot
     @Published private(set) var connectionSnapshot: ConnectionSnapshot
+    @Published private(set) var generalPreferences: GeneralPreferencesSnapshot = GeneralPreferencesSnapshot()
+    @Published private(set) var isNetworkConstrained: Bool = false
+    @Published private(set) var playingIconPulsePhase: Bool = false
     @Published private(set) var didJustCopySetupPrompt: Bool = false
     @Published var lastErrorText: String?
     @Published private(set) var isBusy: Bool = false
@@ -72,6 +75,9 @@ final class MenuBarPanelModel: ObservableObject {
     private var service: (any MusicService)?
     private var permissionCoordinator: PermissionCoordinator?
     private var connectionCoordinator: ConnectionCoordinator?
+    private var generalPreferencesCoordinator: GeneralPreferencesCoordinator?
+    private var recentHandshakesProvider: (@Sendable () async -> [ (timestampISO: String, rawClientName: String, toolName: String) ])?
+    private let networkMonitor = NetworkConstraintMonitor()
     private var onQuit: (() -> Void)?
     private var suppressConsentWindow = false
     private var allowOnboardingOnFirstLaunch = false
@@ -124,6 +130,10 @@ final class MenuBarPanelModel: ObservableObject {
         )
     }
 
+    var strings: AppStrings {
+        AppStrings(lang: generalPreferences.resolvedLanguage)
+    }
+
     var menuBarIconState: MenuBarIconVisualState {
         if uiState.authorizationStatus != "authorized"
             || permissionSnapshot.activePrompt != nil
@@ -132,6 +142,20 @@ final class MenuBarPanelModel: ObservableObject {
             return .attention
         }
         return uiState.playbackState == "playing" ? .playing : .idle
+    }
+
+    var effectiveMenuBarAssetName: String {
+        switch menuBarIconState {
+        case .attention:
+            return "MenuBarAttention"
+        case .idle:
+            return "MenuBarIdle"
+        case .playing:
+            if generalPreferences.animateMenuBarIcon && playingIconPulsePhase {
+                return "MenuBarIdle"
+            }
+            return "MenuBarPlaying"
+        }
     }
 
     var statusBadgeKind: PanelStatusBadgeKind {
@@ -151,6 +175,8 @@ final class MenuBarPanelModel: ObservableObject {
         service: any MusicService,
         permissionCoordinator: PermissionCoordinator,
         connectionCoordinator: ConnectionCoordinator,
+        generalPreferencesCoordinator: GeneralPreferencesCoordinator? = nil,
+        recentHandshakesProvider: (@Sendable () async -> [(timestampISO: String, rawClientName: String, toolName: String)])? = nil,
         suppressConsentWindow: Bool = false,
         allowOnboardingOnFirstLaunch: Bool = false,
         onQuit: @escaping () -> Void
@@ -158,6 +184,8 @@ final class MenuBarPanelModel: ObservableObject {
         self.service = service
         self.permissionCoordinator = permissionCoordinator
         self.connectionCoordinator = connectionCoordinator
+        self.generalPreferencesCoordinator = generalPreferencesCoordinator
+        self.recentHandshakesProvider = recentHandshakesProvider
         self.suppressConsentWindow = suppressConsentWindow
         self.allowOnboardingOnFirstLaunch = allowOnboardingOnFirstLaunch
         self.hasLoadedInitialConnectionState = false
@@ -165,6 +193,10 @@ final class MenuBarPanelModel: ObservableObject {
         self.onQuit = onQuit
         cancellables.removeAll()
         stopPollTimer()
+
+        networkMonitor.start { [weak self] constrained in
+            self?.isNetworkConstrained = constrained
+        }
 
         Task { [weak self] in
             await permissionCoordinator.setStateObserver(presenterAttached: true) { [weak self] snap in
@@ -180,6 +212,22 @@ final class MenuBarPanelModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.connectionSnapshot = connSnap
+                }
+            }
+            if let generalPreferencesCoordinator {
+                await generalPreferencesCoordinator.setStateObserver { [weak self] prefSnap in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        self.generalPreferences = prefSnap
+                    }
+                }
+                let initialPrefs = await generalPreferencesCoordinator.snapshot()
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.generalPreferences = initialPrefs
+                    if !self.suppressConsentWindow {
+                        LaunchAtLoginService.apply(enabled: initialPrefs.launchAtLogin)
+                    }
                 }
             }
             let initialConn = await connectionCoordinator.snapshot()
@@ -236,8 +284,103 @@ final class MenuBarPanelModel: ObservableObject {
         }
     }
 
-    func openSettingsWindow(tab: AgentDJSettingsTab = .privacy) {
+    func openSettingsWindow(tab: AgentDJSettingsTab = .general) {
         SettingsWindowController.shared.show(tab: tab, model: self)
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        LaunchAtLoginService.apply(enabled: enabled)
+        guard let generalPreferencesCoordinator else {
+            generalPreferences.launchAtLogin = enabled
+            return
+        }
+        Task {
+            await generalPreferencesCoordinator.setLaunchAtLogin(enabled)
+        }
+    }
+
+    func setAnimateMenuBarIcon(_ enabled: Bool) {
+        if !enabled {
+            playingIconPulsePhase = false
+        }
+        guard let generalPreferencesCoordinator else {
+            generalPreferences.animateMenuBarIcon = enabled
+            return
+        }
+        Task {
+            await generalPreferencesCoordinator.setAnimateMenuBarIcon(enabled)
+        }
+    }
+
+    func setAppLanguage(_ lang: AppLanguagePreference) {
+        guard let generalPreferencesCoordinator else {
+            generalPreferences.language = lang
+            SettingsWindowController.shared.refreshWindowTitle(model: self)
+            ConnectWindowController.shared.refreshWindowTitle(model: self)
+            return
+        }
+        Task { [weak self] in
+            await generalPreferencesCoordinator.setLanguage(lang)
+            await MainActor.run {
+                guard let self else { return }
+                SettingsWindowController.shared.refreshWindowTitle(model: self)
+                ConnectWindowController.shared.refreshWindowTitle(model: self)
+            }
+        }
+    }
+
+    func setDefaultSleepTimer(_ option: DefaultSleepTimerOption) {
+        guard let generalPreferencesCoordinator else {
+            generalPreferences.defaultSleepTimer = option
+            return
+        }
+        Task {
+            await generalPreferencesCoordinator.setDefaultSleepTimer(option)
+        }
+    }
+
+    func exportDiagnosticsInteractive(onCompletion: @escaping (Bool) -> Void) {
+        let savePanel = NSSavePanel()
+        savePanel.allowedContentTypes = [.json]
+        savePanel.canCreateDirectories = true
+        let dateStamp = {
+            let df = DateFormatter()
+            df.dateFormat = "yyyyMMdd-HHmmss"
+            return df.string(from: Date())
+        }()
+        savePanel.nameFieldStringValue = "agentdj-diagnostics-\(dateStamp).json"
+        savePanel.title = strings.diagnosticsTitle
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        guard savePanel.runModal() == .OK, let destURL = savePanel.url else {
+            onCompletion(false)
+            return
+        }
+
+        let uiSnap = uiState
+        let permSnap = permissionSnapshot
+        let connSnap = connectionSnapshot
+        let prefSnap = generalPreferences
+        let constrained = isNetworkConstrained
+        let handshakesFetcher = recentHandshakesProvider
+
+        Task {
+            let calls = await handshakesFetcher?() ?? []
+            let report = DiagnosticReportBuilder.build(
+                uiState: uiSnap,
+                permissionSnapshot: permSnap,
+                connectionSnapshot: connSnap,
+                generalPreferences: prefSnap,
+                networkConstrained: constrained,
+                recentIPCCalls: calls
+            )
+            do {
+                let data = try DiagnosticReportBuilder.encodeJSON(report)
+                try data.write(to: destURL, options: .atomic)
+                await MainActor.run { onCompletion(true) }
+            } catch {
+                await MainActor.run { onCompletion(false) }
+            }
+        }
     }
 
     func openConnectWindow(tab: ConnectWindowTab = .quick) {
@@ -607,8 +750,17 @@ final class MenuBarPanelModel: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
     }
 
+    func openNetworkSettings() {
+        let netURL = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension")
+        if let netURL, NSWorkspace.shared.open(netURL) {
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
+    }
+
     func quitApp() {
         stopPollTimer()
+        networkMonitor.stop()
         let activeService = service
         let finishQuit = onQuit
         Task {
@@ -618,8 +770,12 @@ final class MenuBarPanelModel: ObservableObject {
     }
 
     private func updatePollTimerState() {
+        let isPlaying = (uiState.playbackState == "playing")
+        if !isPlaying && playingIconPulsePhase {
+            playingIconPulsePhase = false
+        }
         let needsPolling = isPanelVisible
-            || uiState.playbackState == "playing"
+            || isPlaying
             || uiState.sleepTimerRemainingSeconds != nil
             || uiState.sleepTimerEndOfTrack
         if needsPolling {
@@ -627,6 +783,11 @@ final class MenuBarPanelModel: ObservableObject {
             pollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    if self.uiState.playbackState == "playing" && self.generalPreferences.animateMenuBarIcon {
+                        self.playingIconPulsePhase.toggle()
+                    } else if self.playingIconPulsePhase {
+                        self.playingIconPulsePhase = false
+                    }
                     await self.refresh()
                 }
             }
@@ -638,24 +799,37 @@ final class MenuBarPanelModel: ObservableObject {
     private func stopPollTimer() {
         pollTimer?.invalidate()
         pollTimer = nil
+        playingIconPulsePhase = false
     }
 }
 
 struct MenuBarStatusIcon: View {
     let state: MenuBarIconVisualState
+    let assetName: String
+    let accessibilityLabelText: String
+
+    init(
+        state: MenuBarIconVisualState,
+        assetName: String? = nil,
+        accessibilityLabelText: String? = nil
+    ) {
+        self.state = state
+        self.assetName = assetName ?? state.assetName
+        self.accessibilityLabelText = accessibilityLabelText ?? state.accessibilityLabel
+    }
 
     var body: some View {
         Group {
             switch state {
             case .idle, .playing:
-                Image(state.assetName)
+                Image(assetName)
                     .renderingMode(.template)
             case .attention:
-                Image(state.assetName)
+                Image(assetName)
                     .renderingMode(.original)
             }
         }
-        .accessibilityLabel(state.accessibilityLabel)
+        .accessibilityLabel(accessibilityLabelText)
     }
 }
 
@@ -689,11 +863,13 @@ struct AgentDJBrandIcon: View {
 
 struct StatusPillView: View {
     let kind: PanelStatusBadgeKind
+    var overrideLabel: String? = nil
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let tintOpacity = colorScheme == .dark ? 0.22 : 0.14
         let accent: Color = kind.isOrange ? .orange : .green
+        let displayLabel = overrideLabel ?? kind.label
 
         HStack(spacing: 5) {
             if kind == .playing {
@@ -705,7 +881,7 @@ struct StatusPillView: View {
                     .fill(accent)
                     .frame(width: 6, height: 6)
             }
-            Text(kind.label)
+            Text(displayLabel)
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.primary)
         }
@@ -716,6 +892,8 @@ struct StatusPillView: View {
             Capsule(style: .continuous)
                 .fill(accent.opacity(tintOpacity))
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(displayLabel)
     }
 }
 
@@ -756,7 +934,8 @@ struct MenuBarPanelView: View {
     }
 
     private var panelHeader: some View {
-        HStack(spacing: 8) {
+        let s = model.strings
+        return HStack(spacing: 8) {
             HStack(spacing: 7) {
                 AgentDJBrandIcon(size: 20, cornerRadius: 4.5)
                 Text("AgentDJ")
@@ -764,7 +943,10 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.primary)
             }
             Spacer(minLength: 8)
-            StatusPillView(kind: model.statusBadgeKind)
+            StatusPillView(
+                kind: model.statusBadgeKind,
+                overrideLabel: s.statusBadgeLabel(for: model.statusBadgeKind)
+            )
         }
         .padding(.top, 12)
         .padding(.bottom, 8)
@@ -773,21 +955,22 @@ struct MenuBarPanelView: View {
     }
 
     private var authorizationSetupCard: some View {
-        VStack(spacing: 8) {
+        let s = model.strings
+        return VStack(spacing: 8) {
             AgentDJBrandIcon(size: 44, cornerRadius: 10)
                 .padding(.bottom, 2)
 
-            Text("设置 Apple Music")
+            Text(s.setupMusicTitle)
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Text("AgentDJ 需要访问 Apple Music，才能替你的 AI 搜索和播放音乐。只在这台 Mac 上运行，不收集任何数据。")
+            Text(s.setupMusicBody)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button("设置 Apple Music") {
+            Button(s.setupMusicTitle) {
                 model.requestAppleMusicAccess()
             }
             .buttonStyle(.borderedProminent)
@@ -808,29 +991,30 @@ struct MenuBarPanelView: View {
     }
 
     private var authorizationDeniedCard: some View {
-        VStack(spacing: 8) {
+        let s = model.strings
+        return VStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 26))
                 .foregroundStyle(.orange)
                 .padding(.bottom, 2)
 
-            Text("无法访问 Apple Music")
+            Text(s.authDeniedTitle)
                 .font(.headline)
                 .foregroundStyle(.primary)
 
-            Text("你之前选了“不允许”。请到 系统设置 › 隐私与安全性 › 媒体与 Apple Music，打开 AgentDJ。")
+            Text(s.authDeniedBody)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button("打开系统设置") {
+                Button(s.openSystemSettings) {
                     model.openMediaPrivacySettings()
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("重新检查") {
+                Button(s.recheck) {
                     model.recheckStatus()
                 }
                 .buttonStyle(.bordered)
@@ -882,10 +1066,55 @@ struct MenuBarPanelView: View {
                 .padding(.horizontal, 14)
 
             connectAndPermissionsSection
+
+            if model.isNetworkConstrained {
+                lowDataModeBanner
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+                    .padding(.bottom, 8)
+            }
         }
     }
 
+    private var lowDataModeBanner: some View {
+        let s = model.strings
+        let bgOpacity = colorScheme == .dark ? 0.22 : 0.12
+        return HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.accentColor)
+                .padding(.top, 1)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(s.lowDataBannerTitle)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text(s.lowDataBannerBody)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(s.openNetworkSettings) {
+                    model.openNetworkSettings()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.top, 1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.accentColor.opacity(bgOpacity))
+        )
+    }
+
     private var reconnectWarningBanner: some View {
+        let s = model.strings
         let bgOpacity = colorScheme == .dark ? 0.22 : 0.14
         return HStack(alignment: .top, spacing: 9) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -894,14 +1123,14 @@ struct MenuBarPanelView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("AgentDJ 的位置变了")
+                Text(s.reconnectBannerTitle)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
-                Text("你移动或更新了 App，AI 里记的旧路径已失效。复制新的设置提示词，粘贴给每个 AI 即可。")
+                Text(s.reconnectBannerBody)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
+                Button(model.didJustCopySetupPrompt ? s.copied : s.copySetupPrompt) {
                     model.copySetupPromptToPasteboard()
                 }
                 .buttonStyle(.plain)
@@ -922,6 +1151,7 @@ struct MenuBarPanelView: View {
     }
 
     private var connectAndPermissionsSection: some View {
+        let s = model.strings
         let clients = model.connectionSnapshot.connectedClients
         let isUnconnectedHighlight = clients.isEmpty
         let highlightBg: Color = isUnconnectedHighlight
@@ -930,17 +1160,17 @@ struct MenuBarPanelView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Text("连接你的 AI")
+                Text(s.connectYourAI)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
-                Text(clients.isEmpty ? "还没有连接" : "已连接 \(clients.count) 个")
+                Text(clients.isEmpty ? s.notConnectedYet : s.connectedCount(clients.count))
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                 Spacer()
             }
 
             if clients.isEmpty {
-                Text("三步连上：复制设置提示词 → 粘贴给你的 AI → 让它放一首歌试试")
+                Text(s.threeStepGuide)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -953,13 +1183,13 @@ struct MenuBarPanelView: View {
             }
 
             HStack(spacing: 8) {
-                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
+                Button(model.didJustCopySetupPrompt ? s.copied : s.copySetupPrompt) {
                     model.copySetupPromptToPasteboard()
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
 
-                Button("手动设置…") {
+                Button(s.manualSetupEllipsis) {
                     model.openConnectWindow(tab: .manual)
                 }
                 .buttonStyle(.bordered)
@@ -968,8 +1198,8 @@ struct MenuBarPanelView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 panelPermissionRow(
-                    title: "共享资料库和收听记录",
-                    subtitle: "允许 AI 读取你的歌单、资料库和最近播放",
+                    title: s.sharingTitle,
+                    subtitle: s.sharingSubtitle,
                     isOn: Binding(
                         get: { model.permissionSnapshot.sharingEnabled },
                         set: { model.setSharingEnabled($0) }
@@ -977,8 +1207,8 @@ struct MenuBarPanelView: View {
                 )
 
                 panelPermissionRow(
-                    title: "允许修改资料库",
-                    subtitle: "新建歌单、添加歌曲和评分；不会删除任何内容",
+                    title: s.changesTitle,
+                    subtitle: s.changesSubtitle,
                     isOn: Binding(
                         get: { model.permissionSnapshot.changesEnabled },
                         set: { model.setChangesEnabled($0) }
@@ -1018,6 +1248,7 @@ struct MenuBarPanelView: View {
     }
 
     private var noSubscriptionBanner: some View {
+        let s = model.strings
         let bgOpacity = colorScheme == .dark ? 0.22 : 0.14
         return HStack(alignment: .top, spacing: 9) {
             Image(systemName: "exclamationmark.triangle.fill")
@@ -1026,10 +1257,10 @@ struct MenuBarPanelView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("没有检测到 Apple Music 订阅")
+                Text(s.noSubBannerTitle)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
-                Text("可以搜索，不能播放。订阅后会自动恢复，无需重启。")
+                Text(s.noSubBannerBody)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1047,17 +1278,18 @@ struct MenuBarPanelView: View {
     }
 
     private var noSubscriptionStateView: some View {
-        VStack(spacing: 10) {
+        let s = model.strings
+        return VStack(spacing: 10) {
             noSubscriptionBanner
 
             VStack(spacing: 8) {
                 Image(systemName: "music.note.list")
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
-                Text("暂时不能播放")
+                Text(s.noSubCardTitle)
                     .font(.body.weight(.medium))
                     .foregroundStyle(.primary)
-                Text("你的 AI 仍然可以搜索曲库、查看专辑和歌单。")
+                Text(s.noSubCardBody)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -1078,14 +1310,15 @@ struct MenuBarPanelView: View {
     }
 
     private var emptyReadyCard: some View {
-        VStack(spacing: 8) {
+        let s = model.strings
+        return VStack(spacing: 8) {
             Image(systemName: "music.note.list")
                 .font(.system(size: 24))
-                .foregroundStyle(.secondary)
-            Text("还没有在播放")
+                    .foregroundStyle(.secondary)
+            Text(s.emptyReadyTitle)
                 .font(.body.weight(.medium))
                 .foregroundStyle(.primary)
-            Text("对你的 AI 说一句，比如：「放点适合写代码的歌」")
+            Text(s.emptyReadyBody)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -1105,17 +1338,32 @@ struct MenuBarPanelView: View {
     }
 
     private func activeNowPlayingSection(track: TrackSummary) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let setTitle = model.uiState.setTitle, !setTitle.isEmpty {
+        let s = model.strings
+        let setTitle = model.uiState.setTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSetTitle = (setTitle?.isEmpty == false)
+        let sourceClient = model.uiState.lastClientName
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if hasSetTitle || sourceClient != nil {
                 HStack(spacing: 5) {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Color("BrandViolet"))
-                    Text("本组「\(setTitle)」")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
+                    if let setTitle, hasSetTitle {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color("BrandViolet"))
+                        Text(s.setTitleLabel(setTitle))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    if let sourceClient {
+                        ClientChipView(
+                            label: s.clientSetAttribution(
+                                client: sourceClient,
+                                modifiedAt: model.uiState.lastModifiedAt
+                            )
+                        )
+                    }
                 }
             }
 
@@ -1137,7 +1385,7 @@ struct MenuBarPanelView: View {
                        let count = model.uiState.queueCount,
                        count > 0
                     {
-                        Text("第 \(pos) 首，共 \(count) 首")
+                        Text(s.queuePosition(pos: pos, count: count))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                             .lineLimit(1)
@@ -1239,8 +1487,15 @@ struct MenuBarPanelView: View {
             }
             .frame(height: 12)
             .accessibilityElement()
-            .accessibilityLabel("播放进度")
-            .accessibilityValue(duration > 0 ? "\(formatTime(elapsed))，剩余 \(formatTime(remaining))" : formatTime(elapsed))
+            .accessibilityLabel(model.strings.progressAccessibilityLabel)
+            .accessibilityValue(
+                duration > 0
+                    ? model.strings.progressAccessibilityValue(
+                        elapsed: formatTime(elapsed),
+                        remaining: formatTime(remaining)
+                    )
+                    : formatTime(elapsed)
+            )
 
             HStack {
                 Text(formatTime(elapsed))
@@ -1255,6 +1510,7 @@ struct MenuBarPanelView: View {
     }
 
     private var controlsRow: some View {
+        let s = model.strings
         let hasTrack = model.uiState.currentTrack != nil
         let isPlaying = model.uiState.playbackState == "playing"
 
@@ -1270,8 +1526,8 @@ struct MenuBarPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(model.uiState.shuffle ? Color.accentColor : Color.secondary)
-                .help(model.uiState.shuffle ? "关闭随机播放" : "开启随机播放")
-                .accessibilityLabel(model.uiState.shuffle ? "随机播放，已开启" : "随机播放，已关闭")
+                .help(s.shuffleHelp(isOn: model.uiState.shuffle))
+                .accessibilityLabel(s.shuffleAccessibility(isOn: model.uiState.shuffle))
 
                 Button {
                     model.cycleRepeatMode()
@@ -1283,8 +1539,8 @@ struct MenuBarPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(model.uiState.repeatMode != "off" ? Color.accentColor : Color.secondary)
-                .help("切换循环模式（关 / 全部 / 单曲）")
-                .accessibilityLabel("循环模式：\(repeatAccessibilityLabel)")
+                .help(s.repeatHelp)
+                .accessibilityLabel(s.repeatAccessibility(mode: model.uiState.repeatMode))
             }
 
             Spacer()
@@ -1301,7 +1557,7 @@ struct MenuBarPanelView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(hasTrack ? .primary : .tertiary)
                 .disabled(!hasTrack || model.isBusy)
-                .accessibilityLabel("上一首")
+                .accessibilityLabel(s.previousTrack)
 
                 Button {
                     model.performControl(isPlaying ? .pause : .play)
@@ -1314,7 +1570,7 @@ struct MenuBarPanelView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle((hasTrack || isPlaying) ? .primary : .tertiary)
                 .disabled((!hasTrack && !isPlaying) || model.isBusy)
-                .accessibilityLabel(isPlaying ? "暂停" : "播放")
+                .accessibilityLabel(isPlaying ? s.pause : s.play)
 
                 Button {
                     model.performControl(.next)
@@ -1327,7 +1583,7 @@ struct MenuBarPanelView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(hasTrack ? .primary : .tertiary)
                 .disabled(!hasTrack || model.isBusy)
-                .accessibilityLabel("下一首")
+                .accessibilityLabel(s.nextTrack)
             }
 
             Spacer()
@@ -1343,8 +1599,8 @@ struct MenuBarPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("打开系统声音设置")
-                .accessibilityLabel("声音输出设置")
+                .help(s.openSoundSettingsHelp)
+                .accessibilityLabel(s.soundOutputSettings)
 
                 sleepTimerMenu
             }
@@ -1353,28 +1609,37 @@ struct MenuBarPanelView: View {
     }
 
     private var sleepTimerMenu: some View {
-        Menu {
-            Button("15 分钟") {
-                model.setSleepTimer(.minutes(15))
+        let s = model.strings
+        let defaultOption = model.generalPreferences.defaultSleepTimer
+        let endOfTrackDisabled = model.uiState.currentTrack == nil
+            || model.uiState.currentTrack?.kind == "station"
+            || (model.uiState.currentTrack?.duration_s ?? 0) <= 0
+
+        return Menu {
+            Button(s.quickDefaultSleepLabel(defaultOption)) {
+                model.setSleepTimer(defaultOption.sleepTimerCommand)
             }
-            Button("30 分钟") {
-                model.setSleepTimer(.minutes(30))
-            }
-            Button("60 分钟") {
-                model.setSleepTimer(.minutes(60))
-            }
-            Button("本首结束后") {
-                model.setSleepTimer(.endOfTrack)
-            }
-            .disabled(
-                model.uiState.currentTrack == nil
-                    || model.uiState.currentTrack?.kind == "station"
-                    || (model.uiState.currentTrack?.duration_s ?? 0) <= 0
-            )
+            .disabled(defaultOption == .endOfTrack && endOfTrackDisabled)
 
             Divider()
 
-            Button("关闭") {
+            Button(s.sleepOptionLabel(.fifteenMinutes)) {
+                model.setSleepTimer(.minutes(15))
+            }
+            Button(s.sleepOptionLabel(.thirtyMinutes)) {
+                model.setSleepTimer(.minutes(30))
+            }
+            Button(s.sleepOptionLabel(.sixtyMinutes)) {
+                model.setSleepTimer(.minutes(60))
+            }
+            Button(s.sleepOptionLabel(.endOfTrack)) {
+                model.setSleepTimer(.endOfTrack)
+            }
+            .disabled(endOfTrackDisabled)
+
+            Divider()
+
+            Button(s.turnOffTimer) {
                 model.setSleepTimer(.cancel)
             }
             .disabled(model.uiState.sleepTimerRemainingSeconds == nil && !model.uiState.sleepTimerEndOfTrack)
@@ -1404,13 +1669,16 @@ struct MenuBarPanelView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("定时停止播放")
+        .help(s.sleepTimerHelp)
         .accessibilityLabel(
-            model.uiState.sleepTimerRemainingSeconds.map { "睡眠定时，剩余 \(formatTime(Double($0)))" } ?? "睡眠定时"
+            s.sleepTimerAccessibility(
+                remainingFormatted: model.uiState.sleepTimerRemainingSeconds.map { formatTime(Double($0)) }
+            )
         )
     }
 
     private var upNextSection: some View {
+        let s = model.strings
         let allUpcoming = model.uiState.upNextEntries
         let displayed = showAllUpNext ? allUpcoming : Array(allUpcoming.prefix(4))
         let totalMins = max(1, Int((Double(model.uiState.upNextDurationSeconds) / 60.0).rounded()))
@@ -1418,16 +1686,16 @@ struct MenuBarPanelView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 HStack(spacing: 6) {
-                    Text("接下来")
+                    Text(s.upNextTitle)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
-                    Text("\(allUpcoming.count) 首 · \(totalMins) 分钟")
+                    Text(s.upNextSummary(count: allUpcoming.count, minutes: totalMins))
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
                 if allUpcoming.count > 4 {
-                    Button(showAllUpNext ? "收起" : "全部") {
+                    Button(showAllUpNext ? s.collapseList : s.showAllList) {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             showAllUpNext.toggle()
                         }
@@ -1454,10 +1722,12 @@ struct MenuBarPanelView: View {
     }
 
     private func upNextRowsList(entries: [SetEntry], fullUpcoming: [SetEntry]) -> some View {
-        VStack(spacing: 2) {
+        let s = model.strings
+        return VStack(spacing: 2) {
             ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 QueueRowView(
                     entry: entry,
+                    strings: s,
                     durationText: formatTime(Double(entry.track.duration_s)),
                     onPlayNext: {
                         model.moveQueueEntry(entryID: entry.id, toUpNextIndex: 0)
@@ -1494,14 +1764,6 @@ struct MenuBarPanelView: View {
         }
     }
 
-    private var repeatAccessibilityLabel: String {
-        switch model.uiState.repeatMode {
-        case "one": return "单曲循环"
-        case "all": return "列表循环"
-        default: return "关闭"
-        }
-    }
-
     private func inlineErrorBanner(_ message: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.circle.fill")
@@ -1518,21 +1780,23 @@ struct MenuBarPanelView: View {
     }
 
     private var panelFooter: some View {
-        VStack(spacing: 0) {
+        let s = model.strings
+        return VStack(spacing: 0) {
             Divider()
                 .padding(.horizontal, 14)
 
             HStack {
-                Button("设置…") {
-                    model.openSettingsWindow(tab: .privacy)
+                Button(s.settingsEllipsis) {
+                    model.openSettingsWindow(tab: .general)
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
                 .keyboardShortcut(",")
+                .accessibilityLabel(s.settingsEllipsis)
 
                 #if DEBUG
                 if model.uiState.authorizationStatus == "authorized" && model.uiState.currentTrack == nil {
-                    Button("试播爵士") {
+                    Button(s.tr("试播爵士", "Play Jazz Demo")) {
                         model.playDebugDemo()
                     }
                     .buttonStyle(.borderless)
@@ -1544,12 +1808,13 @@ struct MenuBarPanelView: View {
 
                 Spacer()
 
-                Button("退出 AgentDJ") {
+                Button(s.quitAgentDJ) {
                     model.quitApp()
                 }
                 .buttonStyle(.borderless)
                 .font(.caption)
                 .keyboardShortcut("q")
+                .accessibilityLabel(s.quitAgentDJ)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
@@ -1573,6 +1838,7 @@ struct MenuBarPanelView: View {
 
 private struct QueueRowView: View {
     let entry: SetEntry
+    let strings: AppStrings
     let durationText: String
     let onPlayNext: () -> Void
     let onJumpNow: () -> Void
@@ -1636,6 +1902,10 @@ private struct QueueRowView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if entry.isInserted, let src = entry.sourceClient {
+                ClientChipView(label: strings.insertedBy(src))
+            }
+
             Text(durationText)
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.tertiary)
@@ -1648,23 +1918,24 @@ private struct QueueRowView: View {
                 .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
         )
         .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
         .onHover { hovering in
             isHovered = hovering
         }
         .onTapGesture(count: 2, perform: onJumpNow)
         .contextMenu {
             Button(action: onPlayNext) {
-                Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward")
+                Label(strings.ctxPlayNext, systemImage: "text.line.first.and.arrowtriangle.forward")
             }
             Button(action: onRemove) {
-                Label("从队列移除", systemImage: "minus.circle")
+                Label(strings.ctxRemoveFromQueue, systemImage: "minus.circle")
             }
             Divider()
             Button(action: onOpenInMusic) {
-                Label("在“音乐”中打开", systemImage: "arrow.up.forward.app")
+                Label(strings.ctxOpenInMusic, systemImage: "arrow.up.forward.app")
             }
             Button(action: onCopyInfo) {
-                Label("复制歌曲信息", systemImage: "doc.on.doc")
+                Label(strings.ctxCopyTrackInfo, systemImage: "doc.on.doc")
             }
         }
     }

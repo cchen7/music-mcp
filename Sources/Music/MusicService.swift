@@ -118,6 +118,8 @@ public struct ResidentUIState: Hashable, Sendable {
     public let canPlayCatalog: Bool?
     public let playbackState: String
     public let setTitle: String?
+    public let lastClientName: String?
+    public let lastModifiedAt: Date?
     public let currentTrack: TrackSummary?
     public let currentArtworkURL: URL?
     public let currentMusicArtwork: Artwork?
@@ -136,6 +138,8 @@ public struct ResidentUIState: Hashable, Sendable {
         canPlayCatalog: Bool?,
         playbackState: String,
         setTitle: String?,
+        lastClientName: String? = nil,
+        lastModifiedAt: Date? = nil,
         currentTrack: TrackSummary?,
         currentArtworkURL: URL?,
         currentMusicArtwork: Artwork? = nil,
@@ -153,6 +157,8 @@ public struct ResidentUIState: Hashable, Sendable {
         self.canPlayCatalog = canPlayCatalog
         self.playbackState = playbackState
         self.setTitle = setTitle
+        self.lastClientName = lastClientName
+        self.lastModifiedAt = lastModifiedAt
         self.currentTrack = currentTrack
         self.currentArtworkURL = currentArtworkURL
         self.currentMusicArtwork = currentMusicArtwork
@@ -197,6 +203,7 @@ public protocol MusicService: Sendable {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool?,
         clientName: String?
     ) async throws -> QueuePlayResponse
 
@@ -240,6 +247,161 @@ public protocol MusicService: Sendable {
     func isAppleMusicAuthorized() async -> Bool
     func uiState() async -> ResidentUIState
     func shutdownPlayback() async
+}
+
+extension MusicService {
+    public func queuePlay(
+        songIDs: [String],
+        position: QueuePosition,
+        setTitle: String?,
+        clientName: String?
+    ) async throws -> QueuePlayResponse {
+        try await queuePlay(
+            songIDs: songIDs,
+            position: position,
+            setTitle: setTitle,
+            shuffle: nil,
+            clientName: clientName
+        )
+    }
+
+    public func focusSession(
+        queries: [String],
+        durationMinutes: Int,
+        setTitle: String?,
+        shuffle: Bool,
+        clientName: String?
+    ) async throws -> FocusSessionResponse {
+        let searchResp = try await catalogSearch(
+            queries: queries,
+            types: [.song],
+            limitPerType: ToolCatalog.maxSearchLimitPerType
+        )
+
+        var uniqueSongs: [TrackSummary] = []
+        var seenIDs = Set<String>()
+        for group in searchResp.results {
+            for item in group.items where item.kind == "song" && item.playable {
+                if seenIDs.insert(item.id).inserted {
+                    uniqueSongs.append(item)
+                }
+            }
+        }
+
+        if uniqueSongs.isEmpty {
+            let fallbackTokens = Array(
+                queries
+                    .flatMap { $0.split(whereSeparator: { $0.isWhitespace || $0 == "，" || $0 == "," || $0 == "、" }).map(String.init) }
+                    .filter { !$0.isEmpty }
+                    .prefix(5)
+            )
+            if !fallbackTokens.isEmpty && fallbackTokens != queries {
+                let retryResp = try await catalogSearch(
+                    queries: fallbackTokens,
+                    types: [.song],
+                    limitPerType: ToolCatalog.maxSearchLimitPerType
+                )
+                for group in retryResp.results {
+                    for item in group.items where item.kind == "song" && item.playable {
+                        if seenIDs.insert(item.id).inserted {
+                            uniqueSongs.append(item)
+                        }
+                    }
+                }
+            }
+        }
+
+        guard !uniqueSongs.isEmpty else {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "No playable catalog songs matched focus_session queries: \(queries.joined(separator: ", ")).",
+                hint: "Try broader genre or artist keywords in 'mood' or 'queries'."
+            )
+        }
+
+        let targetSeconds = max(60, durationMinutes * 60)
+        var chosenTracks: [TrackSummary] = []
+        var accumulatedSeconds = 0
+        var idx = 0
+
+        while accumulatedSeconds < targetSeconds && chosenTracks.count < ToolCatalog.maxQueuePlaySongs {
+            let song = uniqueSongs[idx % uniqueSongs.count]
+            chosenTracks.append(song)
+            accumulatedSeconds += (song.duration_s > 0 ? song.duration_s : 180)
+            idx += 1
+        }
+
+        let resolvedTitle: String = {
+            if let custom = setTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                return String(custom.prefix(ToolCatalog.maxSetTitleLength))
+            }
+            let defaultLabel = "专注 \(durationMinutes) 分钟"
+            return String(defaultLabel.prefix(ToolCatalog.maxSetTitleLength))
+        }()
+
+        let playResp = try await queuePlay(
+            songIDs: chosenTracks.map(\.id),
+            position: .now,
+            setTitle: resolvedTitle,
+            shuffle: shuffle,
+            clientName: clientName
+        )
+
+        let actualTotalDuration = chosenTracks.reduce(0) { $0 + max(0, $1.duration_s) }
+        if actualTotalDuration < targetSeconds {
+            _ = try? await playerModes(shuffle: nil, repeatMode: .all)
+        } else if playResp.status.repeat_mode == "one" {
+            _ = try? await playerModes(shuffle: nil, repeatMode: .off)
+        }
+
+        let timedSnap = try await sleepTimer(command: .minutes(durationMinutes))
+
+        return FocusSessionResponse(
+            status: timedSnap,
+            set_title: resolvedTitle,
+            enqueued_count: playResp.enqueued_count,
+            total_duration_s: actualTotalDuration,
+            target_duration_s: targetSeconds,
+            sleep_timer_remaining_s: timedSnap.sleep_timer_remaining_s,
+            resolved_song_ids: playResp.resolved_song_ids
+        )
+    }
+
+    public func nowPlayingResourcePayload() async -> NowPlayingResourcePayload {
+        let ui = await uiState()
+        let isoMod = ui.lastModifiedAt.map { ISO8601DateFormatter().string(from: $0) }
+        let safeArtworkURL: String? = {
+            guard ui.playbackState != "stopped",
+                  let url = ui.currentArtworkURL,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http"
+            else {
+                return nil
+            }
+            return url.absoluteString
+        }()
+        let snap = PlayerStatusSnapshot(
+            state: ui.playbackState,
+            authorization_status: ui.authorizationStatus,
+            set_title: ui.setTitle,
+            current_track: ui.currentTrack,
+            artwork_url: safeArtworkURL,
+            elapsed_s: ui.elapsedSeconds,
+            queue_position: ui.queuePosition,
+            queue_count: ui.queueCount,
+            shuffle: ui.shuffle,
+            repeat_mode: ui.repeatMode,
+            sleep_timer_remaining_s: ui.sleepTimerRemainingSeconds
+        )
+        return NowPlayingResourcePayload(
+            status: snap,
+            last_modified_client: ui.lastClientName,
+            last_modified_at: isoMod,
+            up_next: ui.upNextEntries.prefix(15).map(QueueEntrySnapshot.init),
+            up_next_count: ui.upNextEntries.count,
+            up_next_duration_s: ui.upNextDurationSeconds
+        )
+    }
 }
 
 public struct UnconfiguredMusicService: MusicService {
@@ -291,6 +453,7 @@ public struct UnconfiguredMusicService: MusicService {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool? = nil,
         clientName: String?
     ) async throws -> QueuePlayResponse {
         throw notAuthError()
@@ -740,6 +903,7 @@ public actor FakeMusicService: MusicService {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool? = nil,
         clientName: String?
     ) async throws -> QueuePlayResponse {
         try requireAuthorized()
@@ -783,7 +947,12 @@ public actor FakeMusicService: MusicService {
         switch position {
         case .now:
             clearFakeEndOfTrackTimer()
-            session.replaceQueue(entries: resolvedEntries, setTitle: setTitle, clientName: clientName)
+            session.replaceQueue(
+                entries: resolvedEntries,
+                setTitle: setTitle,
+                clientName: clientName,
+                shuffle: shuffle
+            )
             playbackState = "playing"
             elapsed = 0
         case .next:
@@ -986,6 +1155,9 @@ public actor FakeMusicService: MusicService {
                     hint: "Call queue_get first to inspect upcoming entry_ids."
                 )
             }
+        }
+        if action != .clear {
+            session.recordMutation(clientName: clientName)
         }
         return QueueEditResponse(
             action: action.rawValue,
@@ -1334,6 +1506,8 @@ public actor FakeMusicService: MusicService {
             canPlayCatalog: authorizationStatus == "authorized" ? hasSubscription : nil,
             playbackState: playbackState,
             setTitle: playbackState == "stopped" ? nil : session.title,
+            lastClientName: playbackState == "stopped" ? nil : session.lastClientName,
+            lastModifiedAt: playbackState == "stopped" ? nil : session.lastModifiedAt,
             currentTrack: activeTrack,
             currentArtworkURL: playbackState == "stopped" ? nil : session.currentEntry?.artworkURL,
             elapsedSeconds: elapsed,
