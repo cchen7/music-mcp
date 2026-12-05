@@ -54,10 +54,10 @@ public enum ClientDisplayName {
             return nil
         }
         let lower = trimmed.lowercased()
-        if lower == "codex-mcp-client" || lower.hasPrefix("codex") {
+        if lower.contains("codex") {
             return "Codex"
         }
-        if lower == "antigravity-client" || lower.hasPrefix("antigravity") {
+        if lower.contains("antigravity") || lower == "agy" || lower.hasPrefix("agy-") {
             return "Antigravity"
         }
         return trimmed
@@ -105,7 +105,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "0.4.0"
+    public static let serverVersion = "0.5.0"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25

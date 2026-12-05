@@ -333,11 +333,7 @@ private struct AgentDJSettingsWindowView: View {
                         detail: "开机启动、语言与默认睡眠定时将在 M5 里程碑提供。"
                     )
                 case .connection:
-                    placeholderSettingsTab(
-                        symbol: "link",
-                        title: "连接你的 AI",
-                        detail: "Codex CLI 与 Antigravity CLI 一键提示词与手动配置将在下一里程碑（M4）提供。"
-                    )
+                    ConnectionSettingsContentView(model: model)
                 case .about:
                     placeholderSettingsTab(
                         symbol: "info.circle",

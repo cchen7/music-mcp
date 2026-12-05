@@ -14,6 +14,7 @@
 		A10000000000000000000005 /* MenuBarPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* MenuBarPanelView.swift */; };
 		A10000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* Assets.xcassets */; };
 		A10000000000000000000007 /* ConsentAndSettingsWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* ConsentAndSettingsWindows.swift */; };
+		A10000000000000000000008 /* ConnectionAndOnboardingWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -25,6 +26,7 @@
 		A20000000000000000000006 /* MenuBarPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/MenuBarPanelView.swift; sourceTree = "<group>"; };
 		A20000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
 		A20000000000000000000008 /* ConsentAndSettingsWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ConsentAndSettingsWindows.swift; sourceTree = "<group>"; };
+		A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ConnectionAndOnboardingWindows.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -47,6 +49,7 @@
 				A20000000000000000000001 /* AgentDJMain.swift */,
 				A20000000000000000000006 /* MenuBarPanelView.swift */,
 				A20000000000000000000008 /* ConsentAndSettingsWindows.swift */,
+				A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */,
 				A20000000000000000000007 /* Assets.xcassets */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* AgentDJ.entitlements */,
@@ -139,6 +142,7 @@
 				A10000000000000000000001 /* AgentDJMain.swift in Sources */,
 				A10000000000000000000005 /* MenuBarPanelView.swift in Sources */,
 				A10000000000000000000007 /* ConsentAndSettingsWindows.swift in Sources */,
+				A10000000000000000000008 /* ConnectionAndOnboardingWindows.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
