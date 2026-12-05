@@ -1,0 +1,211 @@
+<div align="center">
+
+<img src="App/Assets.xcassets/AppIcon.appiconset/icon_256x256.png" width="96" height="96" alt="AgentDJ Icon" />
+
+# AgentDJ
+
+**住在 macOS 菜单栏里的 Apple Music 原生 AI 点歌台**  
+**The Native Apple Music Menu-Bar Player Built for Your Local AI**
+
+[简体中文](#-为什么做-agentdj) · [English](#-why-we-built-agentdj)
+
+![macOS 14.0+](https://img.shields.io/badge/macOS-14.0%2B-111827?style=flat-square&logo=apple)
+![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)
+![MCP Stdio](https://img.shields.io/badge/MCP-24%20Tools%20%C2%B7%203%20Prompts%20%C2%B7%201%20Resource-6E56CF?style=flat-square)
+![Zero Open Ports](https://img.shields.io/badge/Network-Zero%20Open%20Ports-10B981?style=flat-square)
+
+</div>
+
+<br />
+
+<p align="center">
+  <img src="Screenshots/hero-now-playing.png" width="880" alt="AgentDJ Translucent Menu Bar Now Playing Panel in Light and Dark Mode" />
+</p>
+
+---
+
+## 🎧 为什么做 AgentDJ
+
+每天在终端和编辑器里跟 **Codex**、**Antigravity** 一起写代码时，我们其实经常想顺口说一句：
+
+> *「帮我放 50 分钟适合深夜写代码的器乐，到点自动停。」*  
+> *「刚才这组歌很对味，帮我存成歌单『周五深夜』。」*
+
+但市面上已有的音乐脚本或早期 MCP 插件，实际用起来总有几个让人皱眉的痛点：
+- **抢占你的「音乐」App**：一用脚本点歌，你原本在系统「音乐」里听到一半的专辑队列就被冲掉了；
+- **关掉终端歌就断了**：播放器绑在短命的命令行进程上，退出一次会话音乐就戛然而止；
+- **连接门槛高**：要自己找配置文件路径、填端口、管访问令牌；App 挪个文件夹就彻底失联；
+- **权限一刀切，让人不敢开**：要么完全读不到你的听歌口味，要么一旦授权就怕 AI 误删自己攒了好几年的珍藏歌单。
+
+所以我们从头设计了 **AgentDJ**——一款原生生长在 macOS 菜单栏里的 Apple Music 播放器与 MCP 服务。它遵守五条很朴素的产品原则：
+
+1. **播放器属于你，AI 只是遥控器。**
+2. **不用管令牌和端口，复制一段话就能连上。**
+3. **谁点的歌、谁插的队，打开面板一目了然。**
+4. **默认私密，用到时再问你，随时能关。**
+5. **永不删除——代码里物理不存在任何删除或重命名接口。**
+
+---
+
+## ✨ 核心体验亮点
+
+### 1. 常驻菜单栏的半透明播放器，不打扰、不断歌
+
+AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装包仅 **8.8 MB**，空闲内存约 **39 MB**、空闲 CPU **0%**。
+
+- **独立播放队列**：基于原生 `MusicKit` 构建自有队列模型，**不会覆盖或打乱你系统「音乐」App 里原有的播放状态**；同时完整接入 macOS 控制中心与键盘媒体键。
+- **按需懒唤醒，退端不断歌**：打开 AI 客户端但没聊到音乐时，AgentDJ 安静休眠绝不自启；一旦点歌，关掉终端或切换不同 AI 客户端，音乐都会稳稳继续播放。
+- **一眼看清 AI 动态**：面板自带原生毛玻璃半透明质感（自动适配浅色/深色模式与中英双语实时切换），不仅支持进度条拖拽、「接下来」队列拖拽排序与睡眠定时，还会用紫色胶囊标出 **「✦ Codex · 刚刚」** 或 **「✦ Antigravity 插入」**——多个 AI 轮流当 DJ 也井井有条。
+
+### 2. 零令牌、零端口，三步连上你的 AI
+
+<p align="center">
+  <img src="Screenshots/connect-your-ai.png" width="740" alt="AgentDJ Connect Your AI Window" />
+</p>
+
+我们砍掉了所有需要用户理解的 HTTP 端口、环境变量和访问令牌。同一个 `AgentDJ` 可执行文件兼具**菜单栏播放器**与**短生命周期 `--stdio` 桥**两种身份，在沙盒容器内部通过鉴权 Unix 套接字通信，局域网内不暴露任何端口。
+
+- **快速设置（推荐）**：点一下 **「复制设置提示词」** → 粘贴给 Codex 或 Antigravity → AI 会自动把配置写进它的用户级设置并调用 `player_status` 自检汇报。
+- **路径变更自动感知**：如果你把 `AgentDJ.app` 从下载目录拖进了 `/Applications`，下次启动时菜单栏图标会自动亮起橙点提醒更新路径，一键复制新提示词即可恢复。
+
+### 3. 三层渐进式隐私护栏，物理级「永不删除」
+
+<p align="center">
+  <img src="Screenshots/privacy-and-settings.png" width="880" alt="AgentDJ S6 Consent Prompt and Privacy Settings" />
+</p>
+
+把个人音乐资料库交给大模型之前，你应该拥有完全的知情权与控制权：
+
+- **T0 · 开箱即用**：曲库批量搜索、艺人/专辑/排行榜探索、播放控制、队列编排与一键专注时段，完成 Apple Music 基础授权即可使用，不触碰任何个人历史。
+- **T1 · 共享资料库与收听记录（默认关闭）** & **T2 · 允许修改资料库（默认关闭）**：当 AI 首次尝试读取常听记录或帮你新建歌单时，AgentDJ 会在桌面最前方弹出 **60 秒倒计时同意卡**，明确告知是哪个 AI 在请求、数据会发送给对应的 AI 服务提供方；点「允许」当次调用无缝继续，点「以后再说」则 30 秒内静默去重绝不连环弹窗。
+- **物理级防误删承诺**：即使你打开了全部权限开关，AgentDJ **在代码层面也没有实现任何删除歌单、移除曲目或重命名的接口**。再也不用担心一句话说错让 AI 删光你的心血歌单。
+
+---
+
+## 💬 你可以这样跟 AI 说
+
+连好之后，不需要记任何指令，直接用平时说话的方式点歌即可：
+
+- **沉浸工作**：*「来一段 50 分钟适合深夜写代码的器乐，到点自动停。」*（一次调用 `focus_session` 自动搜歌、凑够时长、起名并挂好睡眠定时）
+- **顺手插歌**：*「别切现在这首，找两首坂本龙一的钢琴曲插到下一首播放。」*
+- **口味挖掘**：*「看看我最近常听的歌和艺人，按这个感觉帮我挑 8 首没听过的新歌。」*
+- **留存歌单**：*「刚刚排的这组爵士很棒，帮我新建一个歌单叫『周六雨夜』存起来，再给正在放的这首点个喜欢。」*
+
+---
+
+## 🧩 MCP 能力全景（24 Tools · 3 Prompts · 1 Resource）
+
+| 分层 | 类别 | 包含工具 / 资源 |
+| :--- | :--- | :--- |
+| **T0**（基础曲库与播放） | 曲库探索（5） | `catalog_search`（并发多词搜索，无订阅可用）· `artist_details` · `album_tracks` · `top_charts` · `playlist_tracks` |
+| **T0**（队列与控制） | 播放编排（11） | `focus_session`（一键定时专注歌单）· `queue_play` · `collection_play` · `player_status` · `queue_get` · `queue_edit` · `player_control` · `player_seek` · `sleep_timer` · `player_modes` · `set_title` |
+| **T1**（需开启资料库共享） | 历史与资料库只读（4） | `history_recent` · `history_top` · `library_search` · `library_playlists` |
+| **T2**（需开启资料库修改） | 增量写入，永不删除（4） | `playlist_create` · `playlist_append` · `library_add` · `song_rate` |
+| **MCP 扩展** | 快捷模板与实时状态 | **Prompts**：`dj_focus` · `dj_wind_down` · `dj_discover`<br>**Resource**：`agentdj://now-playing`（支持 `resources/subscribe` 状态变更推送） |
+
+---
+
+## 🚀 构建与安装
+
+### 环境要求
+- **macOS 14.0（Sonoma）** 或更高版本
+- **Xcode 16.3+**（Swift 6.0+）
+- 已开启 **MusicKit App Service** 的 Apple Developer 签名配置，以及有效 Apple Music 订阅（无订阅账号仍可使用曲库搜索能力）
+
+### 本地构建与运行
+
+```bash
+# 1. 在 Config/Local.xcconfig 填入你的签名信息（该文件已被 .gitignore 忽略，不会提交）：
+#    PRODUCT_BUNDLE_IDENTIFIER = dev.agentdj.app
+#    DEVELOPMENT_TEAM = <YOUR_TEAM_ID>
+#    CODE_SIGN_STYLE = Automatic
+#    CODE_SIGN_IDENTITY = Apple Development
+
+# 2. 运行全套单元测试与跨进程端到端校验
+make test
+
+# 3. 构建 Release 正式包并复制到 /Applications
+make build-release
+cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
+open /Applications/AgentDJ.app
+```
+
+打开右上角菜单栏中的 **AgentDJ**，点击 **「复制设置提示词」** 发给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）**，或直接运行：
+
+```bash
+# Codex CLI
+codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
+
+# Antigravity CLI
+agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
+```
+
+### 卸载与数据清理说明
+AgentDJ 的所有本机状态仅保存在系统沙盒容器内，不写入系统全局目录。如需彻底卸载清理：
+1. 在菜单栏点击 **「退出 AgentDJ」**（或在设置里先关闭「开机时自动启动」）；
+2. 将 `/Applications/AgentDJ.app` 移入废纸篓；
+3. 删除沙盒容器目录：`rm -rf ~/Library/Containers/dev.agentdj.app`；
+4. 在终端移除客户端配置：`codex mcp remove agentdj` / `agy mcp remove agentdj`。
+
+<br />
+
+---
+
+<br />
+
+## 🎧 Why We Built AgentDJ
+
+When you spend hours pair-programming with **Codex** or **Antigravity** on your Mac, asking for music should feel as effortless as talking to a friend in the studio:
+
+> *“Put on 50 minutes of warm instrumental Rhodes for coding and pause automatically when time's up.”*  
+> *“This set is great—save it as a new playlist called ‘Late Night Ship’.”*
+
+Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
+- **They hijack your Music.app queue**—wiping out whatever album you were listening to on your own;
+- **Music dies with the terminal**—quit your CLI session and playback stops mid-measure;
+- **Painful setup**—hunting down TOML/JSON config files, juggling ports or bearer tokens, and breaking silently whenever you move the app;
+- **All-or-nothing privacy**—either the AI knows nothing about your taste, or you worry a misunderstood prompt might delete a playlist you've curated for years.
+
+**AgentDJ** rethinks the experience from first principles as a native, translucent macOS menu-bar player with an embedded MCP bridge:
+
+1. **The player belongs to you; AI is just the remote.**
+2. **Zero tokens, zero open ports—connect by pasting one prompt.**
+3. **Transparent attribution—always see which AI queued or added a track.**
+4. **Private by default, with live 60-second consent cards when needed.**
+5. **Physically non-destructive—delete and rename APIs do not exist in the codebase.**
+
+---
+
+## ✨ Product Highlights
+
+- **Independent, Persistent Playback (`8.8 MB` Universal App · `39 MB` RAM · `0%` Idle CPU)**: Powered by `MusicKit`'s `ApplicationMusicPlayer` and a native `SetSession` queue model. Your personal `Music.app` queue stays untouched, media keys and macOS Control Center work out of the box, and music keeps playing smoothly even after all AI clients exit.
+- **Translucent Native macOS Craft**: Built 100% with SwiftUI & AppKit semantic controls. Features real-time **Simplified Chinese / English** switching (no restart required), draggable progress scrubbing, drag-to-reorder Up Next queue, sleep timer presets, Low Data Mode detection, and purple attribution chips (`✦ Codex · just now`, `✦ Antigravity added`).
+- **One-Paste Setup & Move Detection**: One binary serves as both the menu-bar app and the short-lived `--stdio` MCP bridge over an authenticated, sandboxed Unix domain socket (`0700`/`0600` permissions + peer UID verification). If you ever move `AgentDJ.app`, it detects the path change automatically and prompts you with an updated setup snippet.
+- **3-Tier Privacy & Non-Destructive Guarantee**:
+  - **Tier 0 (Ready immediately)**: Batch catalog search, charts, artist/album exploration, queue editing, playback controls, and one-call `focus_session`.
+  - **Tier 1 (Library & History Read — Off by default)** & **Tier 2 (Additive Library Writes — Off by default)**: Trigger a floating 60-second consent window naming the requesting AI client and disclosing service-provider data sharing, with 30-second decline deduplication.
+  - **Zero Delete Code**: Even with every switch enabled, no tool or code path exists to delete playlists, remove tracks from playlists, or rename library items.
+
+---
+
+## 🚀 Quick Start
+
+1. **Configure Signing & Build**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
+   ```bash
+   make test
+   make build-release
+   cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
+   open /Applications/AgentDJ.app
+   ```
+2. **Connect Your AI**: Click the **AgentDJ** icon in the macOS menu bar → click **Copy Setup Prompt** → paste it into **Codex** or **Antigravity**, or run manually:
+   ```bash
+   codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
+   agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
+   ```
+3. **Clean Uninstall**: Quit AgentDJ from the menu bar, remove `/Applications/AgentDJ.app`, delete its sandbox container (`rm -rf ~/Library/Containers/dev.agentdj.app`), and run `codex mcp remove agentdj` / `agy mcp remove agentdj`.
+
+---
+
+<p align="center">
+  <sub>Apple Music and macOS are trademarks of Apple Inc. AgentDJ is an independent project and is not affiliated with or endorsed by Apple Inc.</sub>
+</p>
