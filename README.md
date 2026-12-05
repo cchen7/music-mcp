@@ -13,6 +13,7 @@
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)
 ![MCP Stdio](https://img.shields.io/badge/MCP-24%20Tools%20%C2%B7%203%20Prompts%20%C2%B7%201%20Resource-6E56CF?style=flat-square)
 ![Zero Open Ports](https://img.shields.io/badge/Network-Zero%20Open%20Ports-10B981?style=flat-square)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
 
 </div>
 
@@ -140,13 +141,6 @@ codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --st
 agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
 ```
 
-### 卸载与数据清理说明
-AgentDJ 的所有本机状态仅保存在系统沙盒容器内，不写入系统全局目录。如需彻底卸载清理：
-1. 在菜单栏点击 **「退出 AgentDJ」**（或在设置里先关闭「开机时自动启动」）；
-2. 将 `/Applications/AgentDJ.app` 移入废纸篓；
-3. 删除沙盒容器目录：`rm -rf ~/Library/Containers/<YOUR_BUNDLE_ID>`（默认 `dev.agentdj.app`），如需重置媒体授权可执行 `tccutil reset MediaLibrary <YOUR_BUNDLE_ID>`；
-4. 在终端移除客户端配置：`codex mcp remove agentdj` / `agy mcp remove agentdj`。
-
 <br />
 
 ---
@@ -202,10 +196,9 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
    codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
    agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
    ```
-3. **Clean Uninstall**: Quit AgentDJ from the menu bar, remove `/Applications/AgentDJ.app`, delete its sandbox container (`rm -rf ~/Library/Containers/<YOUR_BUNDLE_ID>`, default `dev.agentdj.app`; optional TCC reset: `tccutil reset MediaLibrary <YOUR_BUNDLE_ID>`), and run `codex mcp remove agentdj` / `agy mcp remove agentdj`.
 
 ---
 
 <p align="center">
-  <sub>Apple Music and macOS are trademarks of Apple Inc. AgentDJ is an independent project and is not affiliated with or endorsed by Apple Inc.</sub>
+  <sub>Released under the <a href="LICENSE">MIT License</a>. Apple Music and macOS are trademarks of Apple Inc. AgentDJ is an independent project and is not affiliated with or endorsed by Apple Inc.</sub>
 </p>
