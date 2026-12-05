@@ -4,7 +4,7 @@ SOURCE_PACKAGES ?= build/SourcePackages
 SWIFTPM_SCRATCH ?= build/swiftpm
 SWIFTPM_CACHE ?= build/swiftpm-cache
 
-.PHONY: generate build build-release test
+.PHONY: generate build build-release dmg test
 
 generate:
 	python3 Scripts/generate_xcodeproj.py
@@ -30,6 +30,9 @@ build-release:
 		-clonedSourcePackagesDirPath $(SOURCE_PACKAGES) \
 		-quiet \
 		build
+
+dmg:
+	DERIVED_DATA=$(DERIVED_DATA) SOURCE_PACKAGES=$(SOURCE_PACKAGES) bash Scripts/package_dmg.sh
 
 test: build
 	python3 Scripts/generate_xcodeproj.py --check
