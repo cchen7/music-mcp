@@ -19,6 +19,7 @@
 		A10000000000000000000010 /* GeneralAndAboutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */; };
 		A10000000000000000000011 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* Localizable.xcstrings */; };
 		A10000000000000000000012 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* InfoPlist.xcstrings */; };
+		A10000000000000000000013 /* ScreenshotShowcaseExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +36,7 @@
 		A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/GeneralAndAboutSettingsView.swift; sourceTree = "<group>"; };
 		A20000000000000000000012 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/Localizable.xcstrings; sourceTree = "<group>"; };
 		A20000000000000000000013 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/InfoPlist.xcstrings; sourceTree = "<group>"; };
+		A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ScreenshotShowcaseExporter.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -60,6 +62,7 @@
 				A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */,
 				A20000000000000000000010 /* AppLocalization.swift */,
 				A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */,
+				A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */,
 				A20000000000000000000012 /* Localizable.xcstrings */,
 				A20000000000000000000013 /* InfoPlist.xcstrings */,
 				A20000000000000000000007 /* Assets.xcassets */,
@@ -159,6 +162,7 @@
 				A10000000000000000000008 /* ConnectionAndOnboardingWindows.swift in Sources */,
 				A10000000000000000000009 /* AppLocalization.swift in Sources */,
 				A10000000000000000000010 /* GeneralAndAboutSettingsView.swift in Sources */,
+				A10000000000000000000013 /* ScreenshotShowcaseExporter.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

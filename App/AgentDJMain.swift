@@ -242,6 +242,23 @@ enum AgentDJEntrypoint {
             dispatchMain()
         }
 
+        if rawArgs.contains("--render-readme-screenshots") {
+            let outDir = InternalChannelPaths.defaultDirectory()
+                .appendingPathComponent("screenshots", isDirectory: true)
+            let app = NSApplication.shared
+            app.setActivationPolicy(.prohibited)
+            MainActor.assumeIsolated {
+                do {
+                    try ScreenshotShowcaseExporter.exportAll(to: outDir)
+                    print(outDir.path)
+                    Foundation.exit(0)
+                } catch {
+                    FileHandle.standardError.write(Data("Screenshot export failed: \(error)\n".utf8))
+                    Foundation.exit(1)
+                }
+            }
+        }
+
         if rawArgs.contains("--resident-headless") {
             if InternalChannelClient(directoryURL: ipcDir).notifyReopenIfRunning() {
                 return

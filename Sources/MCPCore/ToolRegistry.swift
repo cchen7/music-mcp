@@ -105,7 +105,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "0.6.0"
+    public static let serverVersion = "1.0.0"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25

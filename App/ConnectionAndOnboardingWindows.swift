@@ -180,9 +180,18 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
     func refreshWindowTitle(model: MenuBarPanelModel) {
         window?.title = model.strings.connectYourAI
     }
+
+    #if DEBUG
+    static func makeShowcaseController(tab: ConnectWindowTab = .quick, client: SupportedMCPClient = .codexCLI) -> ConnectWindowController {
+        let c = ConnectWindowController()
+        c.selectedTab = tab
+        c.selectedClient = client
+        return c
+    }
+    #endif
 }
 
-private struct ConnectAIWindowView: View {
+struct ConnectAIWindowView: View {
     @ObservedObject var model: MenuBarPanelModel
     @ObservedObject var controller: ConnectWindowController
     @State private var promptCopied = false

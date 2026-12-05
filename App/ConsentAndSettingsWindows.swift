@@ -123,7 +123,7 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-private struct ConsentPromptView: View {
+struct ConsentPromptView: View {
     let prompt: ConsentPromptRequest
     @ObservedObject var model: MenuBarPanelModel
     let onAllow: () -> Void
@@ -327,9 +327,17 @@ final class SettingsWindowController: NSObject, ObservableObject, NSWindowDelega
     func refreshWindowTitle(model: MenuBarPanelModel) {
         window?.title = model.strings.settingsTabTitle(selectedTab)
     }
+
+    #if DEBUG
+    static func makeShowcaseController(tab: AgentDJSettingsTab = .privacy) -> SettingsWindowController {
+        let c = SettingsWindowController()
+        c.selectedTab = tab
+        return c
+    }
+    #endif
 }
 
-private struct AgentDJSettingsWindowView: View {
+struct AgentDJSettingsWindowView: View {
     @ObservedObject var model: MenuBarPanelModel
     @ObservedObject var controller: SettingsWindowController
 

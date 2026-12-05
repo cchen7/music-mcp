@@ -130,6 +130,25 @@ final class MenuBarPanelModel: ObservableObject {
         )
     }
 
+    #if DEBUG
+    static func makeShowcaseModel(
+        uiState: ResidentUIState,
+        permissionSnapshot: PermissionSnapshot,
+        connectionSnapshot: ConnectionSnapshot,
+        generalPreferences: GeneralPreferencesSnapshot,
+        isNetworkConstrained: Bool = false
+    ) -> MenuBarPanelModel {
+        let m = MenuBarPanelModel()
+        m.suppressConsentWindow = true
+        m.uiState = uiState
+        m.permissionSnapshot = permissionSnapshot
+        m.connectionSnapshot = connectionSnapshot
+        m.generalPreferences = generalPreferences
+        m.isNetworkConstrained = isNetworkConstrained
+        return m
+    }
+    #endif
+
     var strings: AppStrings {
         AppStrings(lang: generalPreferences.resolvedLanguage)
     }
@@ -1436,9 +1455,19 @@ struct MenuBarPanelView: View {
                     }
                 }
             } else {
+                #if DEBUG
+                if let url = model.uiState.currentArtworkURL, url.scheme == "agentdj-showcase" {
+                    ShowcaseAlbumArtView(seed: url.host ?? "0", iconSize: 22)
+                } else {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                #else
                 Image(systemName: "music.note")
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(.secondary)
+                #endif
             }
         }
         .frame(width: 56, height: 56)
@@ -1881,9 +1910,19 @@ private struct QueueRowView: View {
                         }
                     }
                 } else {
+                    #if DEBUG
+                    if let url = entry.artworkURL, url.scheme == "agentdj-showcase" {
+                        ShowcaseAlbumArtView(seed: url.host ?? "1", iconSize: 13)
+                    } else {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    #else
                     Image(systemName: "music.note")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
+                    #endif
                 }
             }
             .frame(width: 32, height: 32)

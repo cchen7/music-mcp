@@ -254,8 +254,8 @@ struct AppStrings {
     var exportedFeedback: String { tr("已导出", "Exported") }
     func versionFooter(_ version: String) -> String {
         isEN
-            ? "AgentDJ \(version) (Personal Edition) · Requires macOS 14 or later"
-            : "AgentDJ \(version)（自用版）· 需要 macOS 14 或更高版本"
+            ? "AgentDJ \(version) · Requires macOS 14 or later"
+            : "AgentDJ \(version) · 需要 macOS 14 或更高版本"
     }
 
     var privacySectionHeader: String { tr("给 AI 的权限", "AI Permissions") }
