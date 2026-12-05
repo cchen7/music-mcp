@@ -106,14 +106,18 @@ AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装
 
 ---
 
-## 🚀 构建与安装
+## 🚀 下载与安装
 
-### 环境要求
-- **macOS 14.0（Sonoma）** 或更高版本
-- **Xcode 16.3+**（Swift 6.0+）
-- 已开启 **MusicKit App Service** 的 Apple Developer 签名配置，以及有效 Apple Music 订阅（无订阅账号仍可使用曲库搜索能力）
+### 方式一：直接下载 DMG 安装包（推荐）
 
-### 本地构建与运行
+前往 [**GitHub Releases**](../../releases/latest) 下载最新的 **`AgentDJ-1.0.0.dmg`**（通用架构 `arm64 + x86_64`，需 **macOS 14.0+**）：
+1. 双击打开 `.dmg`，将 **`AgentDJ.app`** 拖入右侧 **`Applications`** 文件夹；
+2. 打开 `AgentDJ.app`（首次打开若遇到 macOS 安全性拦截，可在 **「系统设置 › 隐私与安全性」** 底部点一次「仍要打开」，或执行 `xattr -cr /Applications/AgentDJ.app`）；
+3. 点开右上角菜单栏中的 **AgentDJ** 图标完成 Apple Music 授权，点击 **「复制设置提示词」** 粘贴给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）** 即可开播。
+
+### 方式二：从源码自行构建
+
+需要 **macOS 14.0+**、**Xcode 16.3+**（Swift 6.0+）以及开启了 **MusicKit App Service** 的 Apple Developer 签名配置：
 
 ```bash
 # 1. 在 Config/Local.xcconfig 填入你自己的唯一 Bundle ID（需在开发者后台勾选 MusicKit）与签名信息：
@@ -125,13 +129,13 @@ AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装
 # 2. 运行全套单元测试与跨进程端到端校验
 make test
 
-# 3. 构建 Release 正式包并复制到 /Applications
+# 3. 构建 Release 正式包（或运行 make dmg 生成磁盘映像）并放入 /Applications
 make build-release
 cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
 open /Applications/AgentDJ.app
 ```
 
-打开右上角菜单栏中的 **AgentDJ**，点击 **「复制设置提示词」** 发给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）**，或直接运行：
+手动配置客户端命令（可选）：
 
 ```bash
 # Codex CLI
@@ -184,14 +188,15 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 
 ## 🚀 Quick Start
 
-1. **Configure Signing & Build**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
+1. **Download Prebuilt DMG (Recommended)**: Grab **`AgentDJ-1.0.0.dmg`** from [**GitHub Releases**](../../releases/latest) (Universal `arm64 + x86_64`, macOS 14.0+), drag **`AgentDJ.app`** into **`Applications`**, and launch it *(if macOS Gatekeeper prompts on first launch, click **Open Anyway** under **System Settings › Privacy & Security**, or run `xattr -cr /Applications/AgentDJ.app`)*.
+2. **Or Build from Source**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
    ```bash
    make test
-   make build-release
+   make build-release   # or `make dmg` to package build/dmg/AgentDJ-1.0.0.dmg
    cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
    open /Applications/AgentDJ.app
    ```
-2. **Connect Your AI**: Click the **AgentDJ** icon in the macOS menu bar → click **Copy Setup Prompt** → paste it into **Codex** or **Antigravity**, or run manually:
+3. **Connect Your AI**: Click the **AgentDJ** icon in the macOS menu bar → click **Copy Setup Prompt** → paste it into **Codex** or **Antigravity**, or run manually:
    ```bash
    codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
    agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
