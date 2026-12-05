@@ -105,7 +105,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "0.5.0"
+    public static let serverVersion = "0.6.0"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25
@@ -239,6 +239,50 @@ public enum ToolCatalog {
         )
     )
 
+    public static let focusSession = Tool(
+        name: "focus_session",
+        description: "Start a timed focus or mood session in one call: searches the Apple Music catalog, queues enough playable songs to cover duration_minutes, names the set, starts playback, and arms the sleep timer to pause automatically when time is up.",
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "duration_minutes": .object([
+                    "type": .string("integer"),
+                    "minimum": .int(1),
+                    "maximum": .int(240),
+                    "description": .string("Target session length in minutes (1–240). Automatically sets the sleep timer.")
+                ]),
+                "mood": .object([
+                    "type": .string("string"),
+                    "description": .string("Primary mood, genre, or style description (e.g. 'instrumental ambient coding' or '器乐 专注'). Provide mood, queries, or both.")
+                ]),
+                "queries": .object([
+                    "type": .string("array"),
+                    "minItems": .int(1),
+                    "maxItems": .int(5),
+                    "items": .object(["type": .string("string")]),
+                    "description": .string("Optional list of 1–5 specific search terms (artists, genres, moods) to diversify the session.")
+                ]),
+                "set_title": .object([
+                    "type": .string("string"),
+                    "maxLength": .int(maxSetTitleLength),
+                    "description": .string("Optional short set label shown in the menu bar panel (<= 40 characters).")
+                ]),
+                "shuffle": .object([
+                    "type": .string("boolean"),
+                    "description": .string("Whether to shuffle the curated tracks (default false).")
+                ])
+            ]),
+            "required": .array([.string("duration_minutes")])
+        ]),
+        annotations: Tool.Annotations(
+            title: "Start Focus Session",
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: false,
+            openWorldHint: false
+        )
+    )
+
     public static let allTools: [Tool] = [
         catalogSearch,
         artistDetails,
@@ -247,6 +291,7 @@ public enum ToolCatalog {
         playlistTracks,
         queuePlay,
         collectionPlay,
+        focusSession,
         playerStatus,
         queueGet,
         queueEdit,
@@ -273,6 +318,7 @@ public enum ToolCatalog {
         playlistTracks.name: .t0,
         queuePlay.name: .t0,
         collectionPlay.name: .t0,
+        focusSession.name: .t0,
         playerStatus.name: .t0,
         queueGet.name: .t0,
         queueEdit.name: .t0,

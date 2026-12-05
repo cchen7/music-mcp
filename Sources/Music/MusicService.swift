@@ -118,6 +118,8 @@ public struct ResidentUIState: Hashable, Sendable {
     public let canPlayCatalog: Bool?
     public let playbackState: String
     public let setTitle: String?
+    public let lastClientName: String?
+    public let lastModifiedAt: Date?
     public let currentTrack: TrackSummary?
     public let currentArtworkURL: URL?
     public let currentMusicArtwork: Artwork?
@@ -136,6 +138,8 @@ public struct ResidentUIState: Hashable, Sendable {
         canPlayCatalog: Bool?,
         playbackState: String,
         setTitle: String?,
+        lastClientName: String? = nil,
+        lastModifiedAt: Date? = nil,
         currentTrack: TrackSummary?,
         currentArtworkURL: URL?,
         currentMusicArtwork: Artwork? = nil,
@@ -153,6 +157,8 @@ public struct ResidentUIState: Hashable, Sendable {
         self.canPlayCatalog = canPlayCatalog
         self.playbackState = playbackState
         self.setTitle = setTitle
+        self.lastClientName = lastClientName
+        self.lastModifiedAt = lastModifiedAt
         self.currentTrack = currentTrack
         self.currentArtworkURL = currentArtworkURL
         self.currentMusicArtwork = currentMusicArtwork
@@ -240,6 +246,144 @@ public protocol MusicService: Sendable {
     func isAppleMusicAuthorized() async -> Bool
     func uiState() async -> ResidentUIState
     func shutdownPlayback() async
+}
+
+extension MusicService {
+    public func focusSession(
+        queries: [String],
+        durationMinutes: Int,
+        setTitle: String?,
+        shuffle: Bool,
+        clientName: String?
+    ) async throws -> FocusSessionResponse {
+        let searchResp = try await catalogSearch(
+            queries: queries,
+            types: [.song],
+            limitPerType: ToolCatalog.maxSearchLimitPerType
+        )
+
+        var uniqueSongs: [TrackSummary] = []
+        var seenIDs = Set<String>()
+        for group in searchResp.results {
+            for item in group.items where item.kind == "song" && item.playable {
+                if seenIDs.insert(item.id).inserted {
+                    uniqueSongs.append(item)
+                }
+            }
+        }
+
+        // If user passed niche terms that matched 0 songs on multi-word search, retry each individual token up to 5
+        if uniqueSongs.isEmpty {
+            let fallbackTokens = Array(
+                queries
+                    .flatMap { $0.split(whereSeparator: { $0.isWhitespace || $0 == "，" || $0 == "," || $0 == "、" }).map(String.init) }
+                    .filter { !$0.isEmpty }
+                    .prefix(5)
+            )
+            if !fallbackTokens.isEmpty && fallbackTokens != queries {
+                let retryResp = try await catalogSearch(
+                    queries: fallbackTokens,
+                    types: [.song],
+                    limitPerType: ToolCatalog.maxSearchLimitPerType
+                )
+                for group in retryResp.results {
+                    for item in group.items where item.kind == "song" && item.playable {
+                        if seenIDs.insert(item.id).inserted {
+                            uniqueSongs.append(item)
+                        }
+                    }
+                }
+            }
+        }
+
+        guard !uniqueSongs.isEmpty else {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "No playable catalog songs matched focus_session queries: \(queries.joined(separator: ", ")).",
+                hint: "Try broader genre or artist keywords in 'mood' or 'queries'."
+            )
+        }
+
+        let basePool = shuffle ? uniqueSongs.shuffled() : uniqueSongs
+        let targetSeconds = max(60, durationMinutes * 60)
+        var chosenTracks: [TrackSummary] = []
+        var accumulatedSeconds = 0
+        var idx = 0
+
+        while accumulatedSeconds < targetSeconds && chosenTracks.count < ToolCatalog.maxQueuePlaySongs {
+            let song = basePool[idx % basePool.count]
+            chosenTracks.append(song)
+            accumulatedSeconds += max(60, song.duration_s)
+            idx += 1
+        }
+
+        let resolvedTitle: String = {
+            if let custom = setTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                return String(custom.prefix(ToolCatalog.maxSetTitleLength))
+            }
+            let defaultLabel = "专注 \(durationMinutes) 分钟"
+            return String(defaultLabel.prefix(ToolCatalog.maxSetTitleLength))
+        }()
+
+        let playResp = try await queuePlay(
+            songIDs: chosenTracks.map(\.id),
+            position: .now,
+            setTitle: resolvedTitle,
+            clientName: clientName
+        )
+        if shuffle {
+            _ = try? await playerModes(shuffle: true, repeatMode: nil)
+        }
+        let timedSnap = try await sleepTimer(command: .minutes(durationMinutes))
+        let actualTotalDuration = chosenTracks.reduce(0) { $0 + max(0, $1.duration_s) }
+
+        return FocusSessionResponse(
+            status: timedSnap,
+            set_title: resolvedTitle,
+            enqueued_count: playResp.enqueued_count,
+            total_duration_s: actualTotalDuration,
+            target_duration_s: targetSeconds,
+            sleep_timer_remaining_s: timedSnap.sleep_timer_remaining_s,
+            resolved_song_ids: playResp.resolved_song_ids
+        )
+    }
+
+    public func nowPlayingResourcePayload() async -> NowPlayingResourcePayload {
+        let ui = await uiState()
+        let isoMod = ui.lastModifiedAt.map { ISO8601DateFormatter().string(from: $0) }
+        if let snap = try? await playerStatus() {
+            let queueResp = try? await queueGet(includeHistory: false, limit: 15)
+            return NowPlayingResourcePayload(
+                status: snap,
+                last_modified_client: ui.lastClientName,
+                last_modified_at: isoMod,
+                up_next: queueResp?.up_next ?? [],
+                up_next_count: queueResp?.up_next_count ?? 0,
+                up_next_duration_s: queueResp?.up_next_duration_s ?? 0
+            )
+        }
+        let fallbackSnap = PlayerStatusSnapshot(
+            state: ui.playbackState,
+            authorization_status: ui.authorizationStatus,
+            set_title: ui.setTitle,
+            current_track: ui.currentTrack,
+            artwork_url: ui.currentArtworkURL?.absoluteString,
+            elapsed_s: ui.elapsedSeconds,
+            queue_position: ui.queuePosition,
+            queue_count: ui.queueCount,
+            shuffle: ui.shuffle,
+            repeat_mode: ui.repeatMode,
+            sleep_timer_remaining_s: ui.sleepTimerRemainingSeconds
+        )
+        return NowPlayingResourcePayload(
+            status: fallbackSnap,
+            last_modified_client: ui.lastClientName,
+            last_modified_at: isoMod,
+            up_next: ui.upNextEntries.prefix(15).map(QueueEntrySnapshot.init),
+            up_next_count: ui.upNextEntries.count,
+            up_next_duration_s: ui.upNextDurationSeconds
+        )
+    }
 }
 
 public struct UnconfiguredMusicService: MusicService {
@@ -987,6 +1131,9 @@ public actor FakeMusicService: MusicService {
                 )
             }
         }
+        if action != .clear {
+            session.recordMutation(clientName: clientName)
+        }
         return QueueEditResponse(
             action: action.rawValue,
             affected_count: affected,
@@ -1334,6 +1481,8 @@ public actor FakeMusicService: MusicService {
             canPlayCatalog: authorizationStatus == "authorized" ? hasSubscription : nil,
             playbackState: playbackState,
             setTitle: playbackState == "stopped" ? nil : session.title,
+            lastClientName: playbackState == "stopped" ? nil : session.lastClientName,
+            lastModifiedAt: playbackState == "stopped" ? nil : session.lastModifiedAt,
             currentTrack: activeTrack,
             currentArtworkURL: playbackState == "stopped" ? nil : session.currentEntry?.artworkURL,
             elapsedSeconds: elapsed,

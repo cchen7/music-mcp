@@ -11,6 +11,7 @@ private final class ResidentController: @unchecked Sendable {
     private(set) var activeService: (any MusicService)?
     private(set) var permissionCoordinator: PermissionCoordinator?
     private(set) var connectionCoordinator: ConnectionCoordinator?
+    private(set) var generalPreferencesCoordinator: GeneralPreferencesCoordinator?
     private(set) var isFakeMode = false
     private(set) var wasBridgeAutoLaunch = false
     private var sigtermSource: DispatchSourceSignal?
@@ -99,6 +100,10 @@ private final class ResidentController: @unchecked Sendable {
             currentExecutablePath: resolvedExecPath
         )
 
+        let prefsCoordinator = GeneralPreferencesCoordinator(
+            storageFileURL: InternalChannelPaths.generalPreferencesFileURL(in: directoryURL)
+        )
+
         let fakeSnapshot = self.isFakeMode
         let channelServer = try InternalChannelServer(
             directoryURL: directoryURL,
@@ -121,7 +126,14 @@ private final class ResidentController: @unchecked Sendable {
         self.activeService = musicService
         self.permissionCoordinator = coordinator
         self.connectionCoordinator = connCoordinator
+        self.generalPreferencesCoordinator = prefsCoordinator
         installLifecycleHandlers(service: musicService)
+    }
+
+    func recentHandshakesForDiagnostics() async -> [(timestampISO: String, rawClientName: String, toolName: String)] {
+        guard let server else { return [] }
+        let items = await server.recentHandshakesSnapshot()
+        return items.map { ($0.timestamp, $0.clientName, $0.toolName) }
     }
 
     private func installLifecycleHandlers(service: any MusicService) {
@@ -264,7 +276,8 @@ enum AgentDJEntrypoint {
             try ResidentController.shared.startIfNeeded(directoryURL: ipcDir, useFakeMusic: useFakeMusic)
             if let service = ResidentController.shared.activeService,
                let coordinator = ResidentController.shared.permissionCoordinator,
-               let connCoordinator = ResidentController.shared.connectionCoordinator
+               let connCoordinator = ResidentController.shared.connectionCoordinator,
+               let prefsCoordinator = ResidentController.shared.generalPreferencesCoordinator
             {
                 let suppressPopup = ResidentController.shared.isFakeMode
                 let allowOnboarding = !ResidentController.shared.wasBridgeAutoLaunch && !suppressPopup
@@ -273,6 +286,10 @@ enum AgentDJEntrypoint {
                         service: service,
                         permissionCoordinator: coordinator,
                         connectionCoordinator: connCoordinator,
+                        generalPreferencesCoordinator: prefsCoordinator,
+                        recentHandshakesProvider: {
+                            await ResidentController.shared.recentHandshakesForDiagnostics()
+                        },
                         suppressConsentWindow: suppressPopup,
                         allowOnboardingOnFirstLaunch: allowOnboarding
                     ) {
@@ -322,9 +339,17 @@ enum AgentDJEntrypoint {
             try await launchResidentInstance(ipcDir: ipcDir, useFakeMusic: useFakeMusic, rawArgs: rawArgs)
         }
         do {
-            try await MCPServerFactory.runStdioWithHandler { params, clientInfo in
-                await launcher.ensureRunningAndCall(params: params, clientInfo: clientInfo)
-            }
+            try await MCPServerFactory.runStdioWithHandler(
+                callHandler: { params, clientInfo in
+                    await launcher.ensureRunningAndCall(params: params, clientInfo: clientInfo)
+                },
+                readResourceHandler: { params, clientInfo in
+                    try await launcher.ensureRunningAndReadResource(uri: params.uri, clientInfo: clientInfo)
+                },
+                pollNowPlayingIfRunning: {
+                    launcher.pollNowPlayingJSONIfRunning()
+                }
+            )
         } catch {
             FileHandle.standardError.write(Data("AgentDJ stdio error: \(error)\n".utf8))
             Foundation.exit(1)
@@ -439,7 +464,13 @@ struct AgentDJMenuBarApp: App {
         MenuBarExtra {
             MenuBarPanelView(model: panelModel)
         } label: {
-            MenuBarStatusIcon(state: panelModel.menuBarIconState)
+            MenuBarStatusIcon(
+                state: panelModel.menuBarIconState,
+                assetName: panelModel.effectiveMenuBarAssetName,
+                accessibilityLabelText: panelModel.strings.menuBarAccessibilityLabel(
+                    for: panelModel.menuBarIconState
+                )
+            )
         }
         .menuBarExtraStyle(.window)
     }

@@ -505,6 +505,8 @@ public actor MusicKitMusicService: MusicService {
             canPlayCatalog: lastKnownCanPlayCatalog,
             playbackState: snap.state,
             setTitle: snap.set_title,
+            lastClientName: snap.state == "stopped" ? nil : session.lastClientName,
+            lastModifiedAt: snap.state == "stopped" ? nil : session.lastModifiedAt,
             currentTrack: snap.current_track,
             currentArtworkURL: snap.state == "stopped" ? nil : artworkURL,
             currentMusicArtwork: snap.state == "stopped" ? nil : musicArt,
