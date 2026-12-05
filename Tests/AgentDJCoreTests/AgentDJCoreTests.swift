@@ -26,6 +26,7 @@ final class AgentDJCoreTests: XCTestCase {
             "playlist_tracks",
             "queue_play",
             "collection_play",
+            "focus_session",
             "player_status",
             "queue_get",
             "queue_edit",
@@ -49,7 +50,7 @@ final class AgentDJCoreTests: XCTestCase {
         ]
         let expectedAll = expectedT0Tools.union(expectedT1Tools).union(expectedT2Tools)
         XCTAssertEqual(Set(toolsByName.keys), expectedAll)
-        XCTAssertEqual(ToolCatalog.allTools.count, 23)
+        XCTAssertEqual(ToolCatalog.allTools.count, 24)
 
         let readOnlyTools: Set<String> = [
             "catalog_search",
@@ -105,7 +106,7 @@ final class AgentDJCoreTests: XCTestCase {
         XCTAssertEqual(afterInit, 0, "initialize must not trigger resident backend connection (F-ARCH-03)")
 
         let (tools, _) = try await client.listTools()
-        XCTAssertEqual(tools.count, 23)
+        XCTAssertEqual(tools.count, 24)
         let afterList = await counter.count
         XCTAssertEqual(afterList, 0, "tools/list must not trigger resident backend connection (F-ARCH-03)")
 

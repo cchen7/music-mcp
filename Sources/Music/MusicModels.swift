@@ -11,6 +11,8 @@ public struct QueueEntrySnapshot: Codable, Hashable, Sendable {
     public let url: String?
     public let playable: Bool
     public let explicit: Bool
+    public let source_client: String?
+    public let is_inserted: Bool?
 
     public init(entry: SetEntry) {
         self.entry_id = entry.id
@@ -22,6 +24,64 @@ public struct QueueEntrySnapshot: Codable, Hashable, Sendable {
         self.url = entry.track.url
         self.playable = entry.track.playable
         self.explicit = entry.track.explicit
+        self.source_client = entry.sourceClient
+        self.is_inserted = entry.isInserted ? true : nil
+    }
+}
+
+public struct FocusSessionResponse: Codable, Hashable, Sendable {
+    public let status: PlayerStatusSnapshot
+    public let set_title: String
+    public let enqueued_count: Int
+    public let total_duration_s: Int
+    public let target_duration_s: Int
+    public let sleep_timer_remaining_s: Int?
+    public let resolved_song_ids: [String]
+
+    public init(
+        status: PlayerStatusSnapshot,
+        set_title: String,
+        enqueued_count: Int,
+        total_duration_s: Int,
+        target_duration_s: Int,
+        sleep_timer_remaining_s: Int?,
+        resolved_song_ids: [String]
+    ) {
+        self.status = status
+        self.set_title = set_title
+        self.enqueued_count = enqueued_count
+        self.total_duration_s = total_duration_s
+        self.target_duration_s = target_duration_s
+        self.sleep_timer_remaining_s = sleep_timer_remaining_s
+        self.resolved_song_ids = resolved_song_ids
+    }
+}
+
+public struct NowPlayingResourcePayload: Codable, Hashable, Sendable {
+    public let uri: String
+    public let status: PlayerStatusSnapshot
+    public let last_modified_client: String?
+    public let last_modified_at: String?
+    public let up_next: [QueueEntrySnapshot]
+    public let up_next_count: Int
+    public let up_next_duration_s: Int
+
+    public init(
+        uri: String = MCPResourceCatalog.nowPlayingURI,
+        status: PlayerStatusSnapshot,
+        last_modified_client: String?,
+        last_modified_at: String?,
+        up_next: [QueueEntrySnapshot],
+        up_next_count: Int,
+        up_next_duration_s: Int
+    ) {
+        self.uri = uri
+        self.status = status
+        self.last_modified_client = last_modified_client
+        self.last_modified_at = last_modified_at
+        self.up_next = up_next
+        self.up_next_count = up_next_count
+        self.up_next_duration_s = up_next_duration_s
     }
 }
 

@@ -24,6 +24,10 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A10000000000000000000006 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* Assets.xcassets */; };
 		A10000000000000000000007 /* ConsentAndSettingsWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* ConsentAndSettingsWindows.swift */; };
 		A10000000000000000000008 /* ConnectionAndOnboardingWindows.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */; };
+		A10000000000000000000009 /* AppLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* AppLocalization.swift */; };
+		A10000000000000000000010 /* GeneralAndAboutSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */; };
+		A10000000000000000000011 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* Localizable.xcstrings */; };
+		A10000000000000000000012 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* InfoPlist.xcstrings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -36,6 +40,10 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A20000000000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>"; };
 		A20000000000000000000008 /* ConsentAndSettingsWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ConsentAndSettingsWindows.swift; sourceTree = "<group>"; };
 		A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ConnectionAndOnboardingWindows.swift; sourceTree = "<group>"; };
+		A20000000000000000000010 /* AppLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/AppLocalization.swift; sourceTree = "<group>"; };
+		A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/GeneralAndAboutSettingsView.swift; sourceTree = "<group>"; };
+		A20000000000000000000012 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/Localizable.xcstrings; sourceTree = "<group>"; };
+		A20000000000000000000013 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/InfoPlist.xcstrings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -59,6 +67,10 @@ PBX_CONTENT = """// !$*UTF8*$!
 				A20000000000000000000006 /* MenuBarPanelView.swift */,
 				A20000000000000000000008 /* ConsentAndSettingsWindows.swift */,
 				A20000000000000000000009 /* ConnectionAndOnboardingWindows.swift */,
+				A20000000000000000000010 /* AppLocalization.swift */,
+				A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */,
+				A20000000000000000000012 /* Localizable.xcstrings */,
+				A20000000000000000000013 /* InfoPlist.xcstrings */,
 				A20000000000000000000007 /* Assets.xcassets */,
 				A20000000000000000000002 /* Info.plist */,
 				A20000000000000000000003 /* AgentDJ.entitlements */,
@@ -138,6 +150,8 @@ PBX_CONTENT = """// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000006 /* Assets.xcassets in Resources */,
+				A10000000000000000000011 /* Localizable.xcstrings in Resources */,
+				A10000000000000000000012 /* InfoPlist.xcstrings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -152,6 +166,8 @@ PBX_CONTENT = """// !$*UTF8*$!
 				A10000000000000000000005 /* MenuBarPanelView.swift in Sources */,
 				A10000000000000000000007 /* ConsentAndSettingsWindows.swift in Sources */,
 				A10000000000000000000008 /* ConnectionAndOnboardingWindows.swift in Sources */,
+				A10000000000000000000009 /* AppLocalization.swift in Sources */,
+				A10000000000000000000010 /* GeneralAndAboutSettingsView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -177,8 +193,13 @@ PBX_CONTENT = """// !$*UTF8*$!
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
+				COPY_PHASE_STRIP = YES;
+				DEAD_CODE_STRIPPING = YES;
+				DEPLOYMENT_POSTPROCESSING = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				SDKROOT = macosx;
+				STRIP_INSTALLED_PRODUCT = YES;
+				STRIP_STYLE = all;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 6.0;

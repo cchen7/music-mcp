@@ -147,6 +147,7 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
     func show(tab: ConnectWindowTab = .quick, model: MenuBarPanelModel) {
         selectedTab = tab
         if let existing = window {
+            existing.title = model.strings.connectYourAI
             NSApplication.shared.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             existing.orderFrontRegardless()
@@ -164,7 +165,7 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
         )
         newWindow.isReleasedWhenClosed = false
         newWindow.collectionBehavior = [.moveToActiveSpace]
-        newWindow.title = "连接你的 AI"
+        newWindow.title = model.strings.connectYourAI
         newWindow.contentView = hosting
         newWindow.delegate = self
         newWindow.center()
@@ -173,6 +174,10 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
         NSApplication.shared.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
         newWindow.orderFrontRegardless()
+    }
+
+    func refreshWindowTitle(model: MenuBarPanelModel) {
+        window?.title = model.strings.connectYourAI
     }
 }
 
@@ -183,17 +188,18 @@ private struct ConnectAIWindowView: View {
     @State private var promptCopyResetTask: Task<Void, Never>?
 
     var body: some View {
+        let s = model.strings
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Spacer()
                 Picker("", selection: $controller.selectedTab) {
                     ForEach(ConnectWindowTab.allCases) { tab in
-                        Text(tab.label).tag(tab)
+                        Text(s.connectTabLabel(tab)).tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 280)
+                .frame(width: 310)
                 Spacer()
             }
 
@@ -213,6 +219,7 @@ private struct ConnectAIWindowView: View {
     }
 
     private var quickSetupContent: some View {
+        let s = model.strings
         let execPath = model.connectionSnapshot.currentExecutablePath
         let promptText = ConnectionTemplates.setupPrompt(executablePath: execPath)
 
@@ -220,28 +227,28 @@ private struct ConnectAIWindowView: View {
             HStack(alignment: .top, spacing: 12) {
                 quickStepCard(
                     number: "1",
-                    title: "复制设置提示词",
-                    detail: "点下面的按钮。提示词里已经带上这台 Mac 上的路径。"
+                    title: s.step1Title,
+                    detail: s.step1Body
                 )
                 quickStepCard(
                     number: "2",
-                    title: "粘贴给你的 AI",
-                    detail: "目前支持 Codex 和 Antigravity（agy）。"
+                    title: s.step2Title,
+                    detail: s.step2Body
                 )
                 quickStepCard(
                     number: "3",
-                    title: "让它放一首歌",
-                    detail: "AI 会自己改好配置，再调用 player_status 验证。"
+                    title: s.step3Title,
+                    detail: s.step3Body
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
 
             HStack {
-                Text("设置提示词预览")
+                Text(s.promptPreviewHeader)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("提示词用英文，AI 执行更稳定")
+                Text(s.promptEnglishNote)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
@@ -278,11 +285,11 @@ private struct ConnectAIWindowView: View {
 
             HStack {
                 HStack(spacing: 6) {
-                    Text("已连接：")
+                    Text(s.connectedPrefix)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if model.connectionSnapshot.connectedClients.isEmpty {
-                        Text("暂未连接")
+                        Text(s.notConnectedShort)
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                     } else {
@@ -294,7 +301,7 @@ private struct ConnectAIWindowView: View {
 
                 Spacer()
 
-                Button(promptCopied ? "已复制" : "复制设置提示词") {
+                Button(promptCopied ? s.copied : s.copySetupPrompt) {
                     model.copySetupPromptToPasteboard()
                     triggerPromptCopied()
                 }
@@ -388,18 +395,21 @@ private struct ConnectAIWindowView: View {
                         .frame(width: 6, height: 6)
                     if let record = matchedRecord {
                         Text(
-                            "已连接 · 最近一次调用 \(RelativeTimeFormatterHelper.string(for: record.lastSeenAt))（\(record.lastToolName)）"
+                            model.strings.manualConnectedStatus(
+                                relTime: model.strings.relativeTime(for: record.lastSeenAt),
+                                lastTool: record.lastToolName
+                            )
                         )
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     } else {
-                        Text("尚未收到该客户端的调用")
+                        Text(model.strings.manualNotConnectedYet)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
 
-                Text("在终端里运行：")
+                Text(model.strings.runInTerminal)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.top, 2)
@@ -409,7 +419,7 @@ private struct ConnectAIWindowView: View {
                 }
                 .id(client)
 
-                Text(client.verificationHint)
+                Text(model.strings.verificationHint(for: client))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -419,7 +429,7 @@ private struct ConnectAIWindowView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 2)
-                    Text(client.noTokenFootnote)
+                    Text(model.strings.noTokenFootnote(for: client))
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -449,23 +459,24 @@ struct ConnectionSettingsContentView: View {
     @ObservedObject var model: MenuBarPanelModel
 
     var body: some View {
-        ScrollView {
+        let s = model.strings
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("连接方式")
+                Text(s.connectionMethodHeader)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
 
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("本机命令 · 不需要令牌")
+                        Text(s.localStdioNoTokenTitle)
                             .font(.body)
                             .foregroundStyle(.primary)
-                        Text("复制设置提示词粘贴给 AI，或按客户端手动设置。")
+                        Text(s.localStdioNoTokenSubtitle)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("连接你的 AI…") {
+                    Button(s.connectYourAIEllipsis) {
                         model.openConnectWindow(tab: .quick)
                     }
                     .buttonStyle(.bordered)
@@ -482,7 +493,7 @@ struct ConnectionSettingsContentView: View {
                         .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
                 )
 
-                Text("已连接的 AI")
+                Text(s.connectedAIHeader)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .padding(.top, 4)
@@ -490,7 +501,7 @@ struct ConnectionSettingsContentView: View {
                 VStack(spacing: 0) {
                     let clients = model.connectionSnapshot.connectedClients
                     if clients.isEmpty {
-                        Text("还没有 AI 客户端连接过")
+                        Text(s.noConnectedAIYet)
                             .font(.caption)
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -503,7 +514,7 @@ struct ConnectionSettingsContentView: View {
                             HStack {
                                 ClientChipView(label: record.displayName)
                                 Spacer()
-                                Text("最近使用 · \(RelativeTimeFormatterHelper.string(for: record.lastSeenAt))")
+                                Text(s.lastUsedLabel(s.relativeTime(for: record.lastSeenAt)))
                                     .font(.callout)
                                     .foregroundStyle(.secondary)
                             }
@@ -627,14 +638,15 @@ private struct FirstLaunchOnboardingView: View {
     }
 
     private var welcomeStep: some View {
-        VStack(spacing: 12) {
+        let s = model.strings
+        return VStack(spacing: 12) {
             AgentDJBrandIcon(size: 80, cornerRadius: 18)
 
-            Text("欢迎使用 AgentDJ")
+            Text(s.onboardingWelcomeTitle)
                 .font(.system(size: 22, weight: .bold))
                 .foregroundStyle(.primary)
 
-            Text("让你的 AI 助手替你挑歌、排队、播放 Apple Music。")
+            Text(s.onboardingWelcomeSubtitle)
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -642,18 +654,18 @@ private struct FirstLaunchOnboardingView: View {
             VStack(alignment: .leading, spacing: 12) {
                 featureRow(
                     symbol: "text.bubble",
-                    title: "用一句话点歌",
-                    detail: "「来点适合写代码的，45 分钟左右」"
+                    title: s.onboardingFeat1Title,
+                    detail: s.onboardingFeat1Detail
                 )
                 featureRow(
                     symbol: "lock.shield",
-                    title: "只在这台 Mac 上运行",
-                    detail: "读取或修改资料库之前，先征得你同意"
+                    title: s.onboardingFeat2Title,
+                    detail: s.onboardingFeat2Detail
                 )
                 featureRow(
                     symbol: "terminal",
-                    title: "连上你常用的 AI",
-                    detail: "Codex、Antigravity（agy）"
+                    title: s.onboardingFeat3Title,
+                    detail: s.onboardingFeat3Detail
                 )
             }
             .padding(.horizontal, 16)
@@ -667,15 +679,16 @@ private struct FirstLaunchOnboardingView: View {
     }
 
     private var connectStep: some View {
+        let s = model.strings
         let prompt = ConnectionTemplates.setupPrompt(
             executablePath: model.connectionSnapshot.currentExecutablePath
         )
         return VStack(spacing: 12) {
-            Text("连接你的 AI")
+            Text(s.connectYourAI)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(.primary)
 
-            Text("复制下面的设置提示词粘贴给 Codex 或 Antigravity，AI 会自动完成配置。")
+            Text(s.onboardingConnectSubtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -697,14 +710,15 @@ private struct FirstLaunchOnboardingView: View {
     }
 
     private var menuBarLocationStep: some View {
-        VStack(spacing: 14) {
+        let s = model.strings
+        return VStack(spacing: 14) {
             AgentDJBrandIcon(size: 56, cornerRadius: 13)
 
-            Text("准备就绪，它在屏幕右上角")
+            Text(s.onboardingMenuBarTitle)
                 .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(.primary)
 
-            Text("AgentDJ 常驻在 macOS 菜单栏，没有 Dock 图标。退出 AI 客户端或关闭窗口后，音乐都会继续播放。")
+            Text(s.onboardingMenuBarBody)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -717,16 +731,17 @@ private struct FirstLaunchOnboardingView: View {
 
     @ViewBuilder
     private var stepFooter: some View {
+        let s = model.strings
         switch step {
         case 0:
             VStack(spacing: 8) {
                 if model.uiState.authorizationStatus == "authorized" {
-                    Button("下一步") {
+                    Button(s.nextStep) {
                         step = 1
                     }
                     .buttonStyle(.borderedProminent)
                 } else {
-                    Button("设置 Apple Music") {
+                    Button(s.setupMusicTitle) {
                         model.requestAppleMusicAccessAndContinue {
                             step = 1
                         }
@@ -735,24 +750,24 @@ private struct FirstLaunchOnboardingView: View {
                     .disabled(model.isBusy)
                 }
 
-                Text("播放需要 Apple Music 订阅；没有订阅也能搜索。")
+                Text(s.onboardingSubCaption)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
         case 1:
             HStack(spacing: 10) {
-                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
+                Button(model.didJustCopySetupPrompt ? s.copied : s.copySetupPrompt) {
                     model.copySetupPromptToPasteboard()
                 }
                 .buttonStyle(.borderedProminent)
 
-                Button("下一步") {
+                Button(s.nextStep) {
                     step = 2
                 }
                 .buttonStyle(.bordered)
             }
         default:
-            Button("开始使用") {
+            Button(s.startUsing) {
                 onFinish()
             }
             .buttonStyle(.borderedProminent)
@@ -798,6 +813,7 @@ final class AlreadyRunningWindowController: NSObject, NSWindowDelegate {
         }
 
         let contentView = AlreadyRunningDialogView(
+            model: MenuBarPanelModel.shared,
             onOpenMenuBarSettings: { [weak self] in
                 self?.openMenuBarSystemSettings()
                 self?.panel?.close()
@@ -905,19 +921,21 @@ struct MenuBarIllustrationStripView: View {
 }
 
 private struct AlreadyRunningDialogView: View {
+    @ObservedObject var model: MenuBarPanelModel
     let onOpenMenuBarSettings: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let s = model.strings
+        return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
                 AgentDJBrandIcon(size: 44, cornerRadius: 10)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("AgentDJ 已经在运行")
+                    Text(s.alreadyRunningTitle)
                         .font(.title3.weight(.medium))
                         .foregroundStyle(.primary)
-                    Text("它在屏幕右上角的菜单栏里。如果看不到图标，可能被刘海或其他菜单栏图标挡住了。")
+                    Text(s.alreadyRunningBody)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -929,9 +947,9 @@ private struct AlreadyRunningDialogView: View {
 
             HStack(spacing: 8) {
                 Spacer()
-                Button("打开菜单栏设置", action: onOpenMenuBarSettings)
+                Button(s.openMenuBarSettings, action: onOpenMenuBarSettings)
                     .buttonStyle(.bordered)
-                Button("好", action: onDismiss)
+                Button(s.okButton, action: onDismiss)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }

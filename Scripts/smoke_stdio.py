@@ -19,15 +19,21 @@ if not DERIVED.is_absolute():
 APP_BIN = DERIVED / "Build" / "Products" / "Debug" / "AgentDJ.app" / "Contents" / "MacOS" / "AgentDJ"
 
 
-def rpc(proc: subprocess.Popen, payload: dict) -> dict:
+def rpc(proc: subprocess.Popen, payload: dict, notifications: list | None = None) -> dict:
     assert proc.stdin is not None and proc.stdout is not None
     proc.stdin.write(json.dumps(payload) + "\n")
     proc.stdin.flush()
-    line = proc.stdout.readline()
-    if not line:
-        stderr = proc.stderr.read() if proc.stderr else ""
-        raise RuntimeError(f"Unexpected EOF waiting for {payload.get('method')}; stderr={stderr}")
-    return json.loads(line)
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            stderr = proc.stderr.read() if proc.stderr else ""
+            raise RuntimeError(f"Unexpected EOF waiting for {payload.get('method')}; stderr={stderr}")
+        msg = json.loads(line)
+        if "id" not in msg and "method" in msg:
+            if notifications is not None:
+                notifications.append(msg)
+            continue
+        return msg
 
 
 def send_ipc(sock_path: str, req: dict) -> dict:
@@ -86,7 +92,7 @@ def main() -> int:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.flush()
 
-        # 2. tools/list -> must NOT launch resident instance (F-ARCH-03) and must expose all 23 tools
+        # 2. tools/list, prompts/list, prompts/get, resources/list, resources/subscribe -> must NOT launch resident (F-ARCH-03 / A3)
         tools_res = rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = {t["name"]: t for t in tools_res["result"]["tools"]}
         expected_all_tools = {
@@ -97,6 +103,7 @@ def main() -> int:
             "playlist_tracks",
             "queue_play",
             "collection_play",
+            "focus_session",
             "player_status",
             "queue_get",
             "queue_edit",
@@ -115,17 +122,43 @@ def main() -> int:
             "song_rate",
         }
         assert set(tools.keys()) == expected_all_tools, tools.keys()
-        assert len(tools) == 23
+        assert len(tools) == 24
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
         assert tools["history_recent"]["annotations"]["readOnlyHint"] is True
         assert tools["library_playlists"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_play"]["annotations"]["readOnlyHint"] is False
+        assert tools["focus_session"]["annotations"]["readOnlyHint"] is False
+        assert tools["focus_session"]["annotations"]["destructiveHint"] is False
         assert tools["playlist_create"]["annotations"]["readOnlyHint"] is False
         assert tools["playlist_create"]["annotations"]["destructiveHint"] is False
         assert tools["queue_edit"]["annotations"]["destructiveHint"] is False
         assert tools["sleep_timer"]["annotations"]["destructiveHint"] is False
-        assert not state_file.exists(), "F-ARCH-03 violated: resident started during tools/list"
+
+        prompts_res = rpc(proc, {"jsonrpc": "2.0", "id": 201, "method": "prompts/list", "params": {}})
+        prompt_names = {p["name"] for p in prompts_res["result"]["prompts"]}
+        assert prompt_names == {"dj_focus", "dj_wind_down", "dj_discover"}, prompt_names
+
+        prompt_get_res = rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 202,
+                "method": "prompts/get",
+                "params": {"name": "dj_focus", "arguments": {"duration_minutes": "50", "mood": "器乐"}},
+            },
+        )
+        assert "focus_session" in prompt_get_res["result"]["messages"][0]["content"]["text"], prompt_get_res
+
+        resources_res = rpc(proc, {"jsonrpc": "2.0", "id": 203, "method": "resources/list", "params": {}})
+        assert [r["uri"] for r in resources_res["result"]["resources"]] == ["agentdj://now-playing"], resources_res
+
+        sub_res = rpc(
+            proc,
+            {"jsonrpc": "2.0", "id": 204, "method": "resources/subscribe", "params": {"uri": "agentdj://now-playing"}},
+        )
+        assert "result" in sub_res, sub_res
+        assert not state_file.exists(), "F-ARCH-03 violated: resident started during tools/prompts/resources discovery"
 
         # 3. catalog_search -> auto-launches resident instance and returns concise song IDs
         search_res = rpc(
@@ -146,7 +179,8 @@ def main() -> int:
         assert len(song_ids) == 2, search_payload
         assert state_file.is_file(), "Expected resident state.json after first tools/call"
 
-        # 4. queue_play -> enqueues returned song_ids, sets set_title, starts playing
+        # 4. queue_play -> enqueues returned song_ids, sets set_title, starts playing & pushes resource notification
+        received_notifications = []
         play_res = rpc(
             proc,
             {
@@ -162,6 +196,7 @@ def main() -> int:
                     },
                 },
             },
+            notifications=received_notifications,
         )
         if play_res["result"].get("isError") is not False:
             if proc.stdin:
@@ -173,6 +208,25 @@ def main() -> int:
         assert play_payload["status"]["state"] == "playing", play_payload
         assert play_payload["status"]["set_title"] == "轻松爵士", play_payload
         assert play_payload["enqueued_count"] == 2, play_payload
+
+        res_read = rpc(
+            proc,
+            {
+                "jsonrpc": "2.0",
+                "id": 401,
+                "method": "resources/read",
+                "params": {"uri": "agentdj://now-playing"},
+            },
+            notifications=received_notifications,
+        )
+        assert any(
+            n.get("method") == "notifications/resources/updated"
+            and n.get("params", {}).get("uri") == "agentdj://now-playing"
+            for n in received_notifications
+        ), received_notifications
+        now_res_payload = json.loads(res_read["result"]["contents"][0]["text"])
+        assert now_res_payload["status"]["state"] == "playing", now_res_payload
+        assert now_res_payload["status"]["set_title"] == "轻松爵士", now_res_payload
 
         # 4b. Verify M2 queue_get + sleep_timer + player_modes over stdio
         qget_res = rpc(
