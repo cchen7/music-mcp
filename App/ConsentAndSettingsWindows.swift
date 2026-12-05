@@ -142,6 +142,8 @@ private struct ConsentPromptView: View {
 
     var body: some View {
         let s = model.strings
+        let displayClient = s.localizedClientName(prompt.clientName)
+        let displayIntent = s.localizedAuditIntent(toolName: prompt.toolName, rawSummary: prompt.intentSummary)
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 14) {
                 AgentDJBrandIcon(size: 52, cornerRadius: 11.8)
@@ -150,12 +152,12 @@ private struct ConsentPromptView: View {
                     Text(
                         isWriteTier
                             ? s.tr(
-                                "「\(prompt.clientName)」想修改你的音乐资料库",
-                                "“\(prompt.clientName)” Wants to Modify Your Music Library"
+                                "「\(displayClient)」想修改你的音乐资料库",
+                                "“\(displayClient)” Wants to Modify Your Music Library"
                             )
                             : s.tr(
-                                "「\(prompt.clientName)」想读取你的音乐资料库和收听记录",
-                                "“\(prompt.clientName)” Wants to Read Your Library & History"
+                                "「\(displayClient)」想读取你的音乐资料库和收听记录",
+                                "“\(displayClient)” Wants to Read Your Library & History"
                             )
                     )
                     .font(.system(size: 13, weight: .bold))
@@ -164,8 +166,8 @@ private struct ConsentPromptView: View {
 
                     Text(
                         s.tr(
-                            "来自本机 · 工具 \(prompt.toolName) · \(prompt.intentSummary)",
-                            "Local call · Tool \(prompt.toolName) · \(prompt.intentSummary)"
+                            "来自本机 · 工具 \(prompt.toolName) · \(displayIntent)",
+                            "Local call · Tool \(prompt.toolName) · \(displayIntent)"
                         )
                     )
                     .font(.caption)
@@ -212,12 +214,12 @@ private struct ConsentPromptView: View {
             Text(
                 isWriteTier
                     ? s.tr(
-                        "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。该结果也会返回给 \(prompt.clientName) 的 AI 服务提供方。你随时可以在面板或设置里关闭。",
-                        "Changes are saved to your Apple Music library and may sync across devices. Results are sent to \(prompt.clientName)'s AI service provider. You can turn this off anytime."
+                        "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。该结果也会返回给 \(displayClient) 的 AI 服务提供方。你随时可以在面板或设置里关闭。",
+                        "Changes are saved to your Apple Music library and may sync across devices. Results are sent to \(displayClient)'s AI service provider. You can turn this off anytime."
                     )
                     : s.tr(
-                        "这些信息会发送给 \(prompt.clientName) 及其背后的 AI 服务提供方。你随时可以在面板或设置里关闭。",
-                        "This data will be sent to \(prompt.clientName) and its AI service provider. You can turn this off anytime in the panel or Settings."
+                        "这些信息会发送给 \(displayClient) 及其背后的 AI 服务提供方。你随时可以在面板或设置里关闭。",
+                        "This data will be sent to \(displayClient) and its AI service provider. You can turn this off anytime in the panel or Settings."
                     )
             )
             .font(.caption)
@@ -541,7 +543,11 @@ private struct PrivacySettingsContentView: View {
     }
 
     private func auditEntryRow(_ entry: ConsentAuditEntry) -> some View {
+        let s = model.strings
         let violetOpacity = colorScheme == .dark ? 0.22 : 0.12
+        let displayClient = s.localizedClientName(entry.clientName)
+        let displayAction = s.localizedAuditIntent(toolName: entry.toolName, rawSummary: entry.actionSummary)
+        let displayOutcome = s.localizedConsentOutcome(entry.outcome)
         return HStack(spacing: 10) {
             Text(Self.timeFormatter.string(from: entry.timestamp))
                 .font(.callout.monospacedDigit())
@@ -550,7 +556,7 @@ private struct PrivacySettingsContentView: View {
             HStack(spacing: 3) {
                 Image(systemName: "sparkles")
                     .font(.system(size: 9, weight: .medium))
-                Text(entry.clientName)
+                Text(displayClient)
                     .font(.caption2.weight(.medium))
             }
             .foregroundStyle(Color("BrandViolet"))
@@ -561,13 +567,13 @@ private struct PrivacySettingsContentView: View {
                     .fill(Color("BrandViolet").opacity(violetOpacity))
             )
 
-            Text(entry.actionSummary)
+            Text(displayAction)
                 .font(.callout)
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Text(entry.outcome.displayLabel)
+            Text(displayOutcome)
                 .font(.callout)
                 .foregroundStyle(entry.outcome == .allowed ? Color.green : Color.orange)
         }

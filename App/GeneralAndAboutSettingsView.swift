@@ -46,9 +46,11 @@ final class NetworkConstraintMonitor {
 
 enum LaunchAtLoginService {
     static func apply(enabled: Bool) {
+        let bundlePath = Bundle.main.bundleURL.resolvingSymlinksInPath().path
         let service = SMAppService.mainApp
         do {
             if enabled {
+                guard bundlePath.hasPrefix("/Applications/") else { return }
                 if service.status != .enabled {
                     try service.register()
                 }
@@ -58,7 +60,7 @@ enum LaunchAtLoginService {
                 }
             }
         } catch {
-            // Expected when running unsigned or outside /Applications during development/tests.
+            // Ignore when running outside /Applications or without login-item entitlement.
         }
     }
 }
@@ -256,9 +258,8 @@ struct AboutSettingsContentView: View {
 
     var body: some View {
         let s = model.strings
-        VStack(spacing: 14) {
-            Spacer(minLength: 10)
-
+        ScrollView {
+            VStack(spacing: 14) {
             AgentDJBrandIcon(size: 68, cornerRadius: 15.5)
 
             VStack(spacing: 4) {
@@ -270,7 +271,7 @@ struct AboutSettingsContentView: View {
                         "面向 macOS 的本机 Apple Music MCP 播放器",
                         "Local Apple Music MCP Player for macOS"
                     )
-                )
+                    )
                 .font(.callout)
                 .foregroundStyle(.secondary)
             }
@@ -283,7 +284,7 @@ struct AboutSettingsContentView: View {
                         "仅通过本机沙盒 Unix 通道通信，不开放任何网络端口。",
                         "Communicates strictly over a sandboxed local Unix socket with zero open ports."
                     )
-                )
+                    )
                 aboutBullet(
                     symbol: "hand.raised",
                     title: s.tr("永不删除资料库内容", "Never Deletes Library Content"),
@@ -291,7 +292,7 @@ struct AboutSettingsContentView: View {
                         "只支持搜索、播放与经你同意的新建/追加，物理不含删除或重命名代码。",
                         "Supports search, playback, and opt-in additions—delete and rename APIs do not exist."
                     )
-                )
+                    )
                 aboutBullet(
                     symbol: "sparkles",
                     title: s.tr(
@@ -302,7 +303,7 @@ struct AboutSettingsContentView: View {
                         "支持 Codex CLI 与 Antigravity CLI，客户端退出后音乐继续播放。",
                         "Built for Codex CLI and Antigravity CLI; playback continues after your AI client exits."
                     )
-                )
+                    )
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -310,7 +311,7 @@ struct AboutSettingsContentView: View {
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(Color.primary.opacity(0.03))
-            )
+                )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
@@ -319,11 +320,11 @@ struct AboutSettingsContentView: View {
             Text(s.versionFooter(ToolCatalog.serverVersion))
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-
-            Spacer(minLength: 10)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func aboutBullet(symbol: String, title: String, detail: String) -> some View {

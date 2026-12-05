@@ -203,6 +203,7 @@ public protocol MusicService: Sendable {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool?,
         clientName: String?
     ) async throws -> QueuePlayResponse
 
@@ -249,6 +250,21 @@ public protocol MusicService: Sendable {
 }
 
 extension MusicService {
+    public func queuePlay(
+        songIDs: [String],
+        position: QueuePosition,
+        setTitle: String?,
+        clientName: String?
+    ) async throws -> QueuePlayResponse {
+        try await queuePlay(
+            songIDs: songIDs,
+            position: position,
+            setTitle: setTitle,
+            shuffle: nil,
+            clientName: clientName
+        )
+    }
+
     public func focusSession(
         queries: [String],
         durationMinutes: Int,
@@ -272,7 +288,6 @@ extension MusicService {
             }
         }
 
-        // If user passed niche terms that matched 0 songs on multi-word search, retry each individual token up to 5
         if uniqueSongs.isEmpty {
             let fallbackTokens = Array(
                 queries
@@ -304,16 +319,15 @@ extension MusicService {
             )
         }
 
-        let basePool = shuffle ? uniqueSongs.shuffled() : uniqueSongs
         let targetSeconds = max(60, durationMinutes * 60)
         var chosenTracks: [TrackSummary] = []
         var accumulatedSeconds = 0
         var idx = 0
 
         while accumulatedSeconds < targetSeconds && chosenTracks.count < ToolCatalog.maxQueuePlaySongs {
-            let song = basePool[idx % basePool.count]
+            let song = uniqueSongs[idx % uniqueSongs.count]
             chosenTracks.append(song)
-            accumulatedSeconds += max(60, song.duration_s)
+            accumulatedSeconds += (song.duration_s > 0 ? song.duration_s : 180)
             idx += 1
         }
 
@@ -329,13 +343,18 @@ extension MusicService {
             songIDs: chosenTracks.map(\.id),
             position: .now,
             setTitle: resolvedTitle,
+            shuffle: shuffle,
             clientName: clientName
         )
-        if shuffle {
-            _ = try? await playerModes(shuffle: true, repeatMode: nil)
-        }
-        let timedSnap = try await sleepTimer(command: .minutes(durationMinutes))
+
         let actualTotalDuration = chosenTracks.reduce(0) { $0 + max(0, $1.duration_s) }
+        if actualTotalDuration < targetSeconds {
+            _ = try? await playerModes(shuffle: nil, repeatMode: .all)
+        } else if playResp.status.repeat_mode == "one" {
+            _ = try? await playerModes(shuffle: nil, repeatMode: .off)
+        }
+
+        let timedSnap = try await sleepTimer(command: .minutes(durationMinutes))
 
         return FocusSessionResponse(
             status: timedSnap,
@@ -351,18 +370,7 @@ extension MusicService {
     public func nowPlayingResourcePayload() async -> NowPlayingResourcePayload {
         let ui = await uiState()
         let isoMod = ui.lastModifiedAt.map { ISO8601DateFormatter().string(from: $0) }
-        if let snap = try? await playerStatus() {
-            let queueResp = try? await queueGet(includeHistory: false, limit: 15)
-            return NowPlayingResourcePayload(
-                status: snap,
-                last_modified_client: ui.lastClientName,
-                last_modified_at: isoMod,
-                up_next: queueResp?.up_next ?? [],
-                up_next_count: queueResp?.up_next_count ?? 0,
-                up_next_duration_s: queueResp?.up_next_duration_s ?? 0
-            )
-        }
-        let fallbackSnap = PlayerStatusSnapshot(
+        let snap = PlayerStatusSnapshot(
             state: ui.playbackState,
             authorization_status: ui.authorizationStatus,
             set_title: ui.setTitle,
@@ -376,7 +384,7 @@ extension MusicService {
             sleep_timer_remaining_s: ui.sleepTimerRemainingSeconds
         )
         return NowPlayingResourcePayload(
-            status: fallbackSnap,
+            status: snap,
             last_modified_client: ui.lastClientName,
             last_modified_at: isoMod,
             up_next: ui.upNextEntries.prefix(15).map(QueueEntrySnapshot.init),
@@ -435,6 +443,7 @@ public struct UnconfiguredMusicService: MusicService {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool? = nil,
         clientName: String?
     ) async throws -> QueuePlayResponse {
         throw notAuthError()
@@ -884,6 +893,7 @@ public actor FakeMusicService: MusicService {
         songIDs: [String],
         position: QueuePosition,
         setTitle: String?,
+        shuffle: Bool? = nil,
         clientName: String?
     ) async throws -> QueuePlayResponse {
         try requireAuthorized()
@@ -927,7 +937,12 @@ public actor FakeMusicService: MusicService {
         switch position {
         case .now:
             clearFakeEndOfTrackTimer()
-            session.replaceQueue(entries: resolvedEntries, setTitle: setTitle, clientName: clientName)
+            session.replaceQueue(
+                entries: resolvedEntries,
+                setTitle: setTitle,
+                clientName: clientName,
+                shuffle: shuffle
+            )
             playbackState = "playing"
             elapsed = 0
         case .next:

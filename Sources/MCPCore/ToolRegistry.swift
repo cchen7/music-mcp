@@ -241,6 +241,7 @@ public enum ToolCatalog {
 
     public static let focusSession = Tool(
         name: "focus_session",
+        title: "Start Focus Session",
         description: "Start a timed focus or mood session in one call: searches the Apple Music catalog, queues enough playable songs to cover duration_minutes, names the set, starts playback, and arms the sleep timer to pause automatically when time is up.",
         inputSchema: .object([
             "type": .string("object"),
@@ -272,7 +273,8 @@ public enum ToolCatalog {
                     "description": .string("Whether to shuffle the curated tracks (default false).")
                 ])
             ]),
-            "required": .array([.string("duration_minutes")])
+            "required": .array([.string("duration_minutes")]),
+            "additionalProperties": .bool(false)
         ]),
         annotations: Tool.Annotations(
             title: "Start Focus Session",

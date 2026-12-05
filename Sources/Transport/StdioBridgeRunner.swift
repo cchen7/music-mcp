@@ -547,7 +547,7 @@ public enum ToolDispatcher {
     private static func parseFocusSessionArguments(
         _ args: [String: Value]?
     ) throws -> (durationMinutes: Int, queries: [String], setTitle: String?, shuffle: Bool) {
-        guard let durationMinutes = args?["duration_minutes"]?.intValue,
+        guard let durationMinutes = M2ToolArgumentParsers.parseInt(args?["duration_minutes"]),
               (1...240).contains(durationMinutes)
         else {
             throw AgentDJToolError(
@@ -603,26 +603,10 @@ public enum ToolDispatcher {
         }
         queries = Array(queries.prefix(5))
 
-        var setTitle: String?
-        if let rawTitleVal = args?["set_title"], rawTitleVal != .null {
-            guard let rawTitle = rawTitleVal.stringValue else {
-                throw AgentDJToolError(
-                    code: .invalidArguments,
-                    message: "'set_title' must be a string when provided.",
-                    hint: "Pass a short string (<= \(ToolCatalog.maxSetTitleLength) chars) or omit set_title."
-                )
-            }
-            let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count > ToolCatalog.maxSetTitleLength {
-                throw AgentDJToolError(
-                    code: .invalidArguments,
-                    message: "'set_title' is \(trimmed.count) characters; maximum is \(ToolCatalog.maxSetTitleLength).",
-                    hint: "Shorten set_title to \(ToolCatalog.maxSetTitleLength) characters or fewer."
-                )
-            }
-            setTitle = trimmed.isEmpty ? nil : trimmed
-        } else if let moodStr = args?["mood"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !moodStr.isEmpty
+        var setTitle = try M2ToolArgumentParsers.parseOptionalSetTitle(args)
+        if setTitle == nil,
+           let moodStr = args?["mood"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !moodStr.isEmpty
         {
             setTitle = String("专注 · \(moodStr)".prefix(ToolCatalog.maxSetTitleLength))
         }
@@ -663,9 +647,19 @@ public enum ToolDispatcher {
 
 public actor ResourceSubscriptionState {
     private var subscribedURIs: Set<String> = []
-    private var lastObservedNowPlayingJSON: String?
+    private var lastObservedFingerprint: String?
 
     public init() {}
+
+    public static func extractFingerprint(fromJSON json: String?) -> String? {
+        guard let json,
+              let data = json.data(using: .utf8),
+              let payload = try? JSONDecoder().decode(NowPlayingResourcePayload.self, from: data)
+        else {
+            return nil
+        }
+        return payload.semanticFingerprint
+    }
 
     public func subscribe(_ uri: String) {
         subscribedURIs.insert(uri)
@@ -674,7 +668,7 @@ public actor ResourceSubscriptionState {
     public func unsubscribe(_ uri: String) {
         subscribedURIs.remove(uri)
         if subscribedURIs.isEmpty {
-            lastObservedNowPlayingJSON = nil
+            lastObservedFingerprint = nil
         }
     }
 
@@ -682,13 +676,18 @@ public actor ResourceSubscriptionState {
         subscribedURIs.contains(uri)
     }
 
+    public func syncFingerprint(fromJSON json: String?) {
+        guard let fp = Self.extractFingerprint(fromJSON: json) else { return }
+        lastObservedFingerprint = fp
+    }
+
     public func recordObservedNowPlaying(_ json: String?) -> Bool {
-        guard let json else { return false }
-        defer { lastObservedNowPlayingJSON = json }
-        guard let prev = lastObservedNowPlayingJSON else {
+        guard let fp = Self.extractFingerprint(fromJSON: json) else { return false }
+        defer { lastObservedFingerprint = fp }
+        guard let prev = lastObservedFingerprint else {
             return false
         }
-        return prev != json
+        return prev != fp
     }
 }
 
@@ -697,7 +696,8 @@ public enum MCPServerFactory {
         recorder: ClientHandshakeRecorder = ClientHandshakeRecorder(),
         subscriptions: ResourceSubscriptionState = ResourceSubscriptionState(),
         callHandler: @escaping @Sendable (CallTool.Parameters, Client.Info?) async -> CallTool.Result,
-        readResourceHandler: (@Sendable (ReadResource.Parameters, Client.Info?) async throws -> ReadResource.Result)? = nil
+        readResourceHandler: (@Sendable (ReadResource.Parameters, Client.Info?) async throws -> ReadResource.Result)? = nil,
+        pollNowPlayingIfRunning: (@Sendable () -> String?)? = nil
     ) async -> Server {
         let server = Server(
             name: ToolCatalog.serverName,
@@ -725,9 +725,15 @@ public enum MCPServerFactory {
                 throw MCPError.invalidParams("Unknown resource URI '\(params.uri)'.")
             }
             await subscriptions.subscribe(params.uri)
+            if let pollNowPlayingIfRunning {
+                await subscriptions.syncFingerprint(fromJSON: pollNowPlayingIfRunning())
+            }
             return Empty()
         }
         await server.withMethodHandler(ResourceUnsubscribe.self) { params in
+            guard params.uri == MCPResourceCatalog.nowPlayingURI else {
+                throw MCPError.invalidParams("Unknown resource URI '\(params.uri)'.")
+            }
             await subscriptions.unsubscribe(params.uri)
             return Empty()
         }
@@ -738,7 +744,7 @@ public enum MCPServerFactory {
             if let readResourceHandler {
                 let info = await recorder.lastClientInfo
                 let res = try await readResourceHandler(params, info)
-                _ = await subscriptions.recordObservedNowPlaying(res.contents.first?.text)
+                await subscriptions.syncFingerprint(fromJSON: res.contents.first?.text)
                 return res
             }
             throw MCPError.internalError("Resource reader is not configured.")
@@ -750,6 +756,9 @@ public enum MCPServerFactory {
                ToolDispatcher.isNowPlayingMutatingTool(params.name),
                await subscriptions.isSubscribed(to: MCPResourceCatalog.nowPlayingURI)
             {
+                if let pollNowPlayingIfRunning {
+                    await subscriptions.syncFingerprint(fromJSON: pollNowPlayingIfRunning())
+                }
                 try? await server.notify(
                     ResourceUpdatedNotification.message(.init(uri: MCPResourceCatalog.nowPlayingURI))
                 )
@@ -770,7 +779,8 @@ public enum MCPServerFactory {
             recorder: recorder,
             subscriptions: subscriptions,
             callHandler: callHandler,
-            readResourceHandler: readResourceHandler
+            readResourceHandler: readResourceHandler,
+            pollNowPlayingIfRunning: pollNowPlayingIfRunning
         )
         let (bridgeSide, serverSide) = await InMemoryTransport.createConnectedPair()
         try await bridgeSide.connect()

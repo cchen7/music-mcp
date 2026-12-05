@@ -65,6 +65,7 @@ enum RelativeTimeFormatterHelper {
 
 struct CopyableCodeBlockView: View {
     let code: String
+    let strings: AppStrings
     let onCopy: () -> Void
 
     @State private var didCopy = false
@@ -87,7 +88,7 @@ struct CopyableCodeBlockView: View {
                     Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
                         .font(.system(size: 11, weight: .medium))
                     if didCopy {
-                        Text("已复制")
+                        Text(strings.copied)
                             .font(.caption2.weight(.medium))
                     }
                 }
@@ -97,8 +98,8 @@ struct CopyableCodeBlockView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("复制命令")
-            .accessibilityLabel(didCopy ? "已复制命令" : "复制命令")
+            .help(strings.copyCommandHelp)
+            .accessibilityLabel(didCopy ? strings.copiedCommandAccessibility : strings.copyCommandAccessibility)
         }
         .padding(.leading, 12)
         .padding(.trailing, 10)
@@ -199,7 +200,7 @@ private struct ConnectAIWindowView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 310)
+                .fixedSize()
                 Spacer()
             }
 
@@ -414,7 +415,7 @@ private struct ConnectAIWindowView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 2)
 
-                CopyableCodeBlockView(code: client.addCommand(executablePath: execPath)) {
+                CopyableCodeBlockView(code: client.addCommand(executablePath: execPath), strings: model.strings) {
                     model.copyManualCommandToPasteboard(for: client)
                 }
                 .id(client)
@@ -724,7 +725,7 @@ private struct FirstLaunchOnboardingView: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
 
-            MenuBarIllustrationStripView()
+            MenuBarIllustrationStripView(strings: s)
                 .padding(.vertical, 4)
         }
     }
@@ -861,6 +862,7 @@ final class AlreadyRunningWindowController: NSObject, NSWindowDelegate {
 }
 
 struct MenuBarIllustrationStripView: View {
+    let strings: AppStrings
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -899,7 +901,7 @@ struct MenuBarIllustrationStripView: View {
             Image(systemName: "switch.2")
                 .font(.system(size: 12))
                 .foregroundStyle(.primary)
-            Text("周六 22:30")
+            Text(strings.menuBarSampleClock)
                 .font(.callout)
                 .foregroundStyle(.primary)
         }
@@ -943,7 +945,7 @@ private struct AlreadyRunningDialogView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            MenuBarIllustrationStripView()
+            MenuBarIllustrationStripView(strings: s)
 
             HStack(spacing: 8) {
                 Spacer()

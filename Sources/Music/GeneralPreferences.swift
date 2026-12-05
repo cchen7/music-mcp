@@ -224,7 +224,7 @@ public enum DiagnosticReportBuilder {
             .filter { now.timeIntervalSince($0.lastSeenAt) <= retentionSeconds }
             .map {
                 DiagnosticReport.ClientSummary(
-                    display_name: $0.displayName,
+                    display_name: Self.sanitizeClientName($0.displayName),
                     last_seen_at: iso.string(from: $0.lastSeenAt),
                     last_tool_name: Self.sanitizeToolName($0.lastToolName)
                 )
@@ -235,21 +235,21 @@ public enum DiagnosticReportBuilder {
             .map {
                 DiagnosticReport.PermissionEvent(
                     timestamp: iso.string(from: $0.timestamp),
-                    client_name: ClientDisplayName.format($0.clientName) ?? "MCP Client",
+                    client_name: Self.sanitizeClientName($0.clientName),
                     tier: $0.tier.rawValue,
                     outcome: $0.outcome.rawValue
                 )
             }
 
         let calls7d: [DiagnosticReport.ToolCallMeta] = recentIPCCalls.compactMap { entry in
-            if let parsedDate = iso.date(from: entry.timestampISO),
-               now.timeIntervalSince(parsedDate) > retentionSeconds
-            {
+            guard let parsedDate = iso.date(from: entry.timestampISO),
+                  now.timeIntervalSince(parsedDate) <= retentionSeconds
+            else {
                 return nil
             }
             return DiagnosticReport.ToolCallMeta(
                 timestamp: entry.timestampISO,
-                client_name: ClientDisplayName.format(entry.rawClientName) ?? "MCP Client",
+                client_name: Self.sanitizeClientName(entry.rawClientName),
                 tool_name: Self.sanitizeToolName(entry.toolName)
             )
         }
@@ -294,5 +294,17 @@ public enum DiagnosticReportBuilder {
     private static func sanitizeToolName(_ raw: String) -> String {
         let knownNames = Set(ToolCatalog.allTools.map(\.name)).union(["resources/read"])
         return knownNames.contains(raw) ? raw : "custom_or_unknown"
+    }
+
+    private static func sanitizeClientName(_ raw: String?) -> String {
+        guard let formatted = ClientDisplayName.format(raw) else {
+            return "Custom MCP Client"
+        }
+        switch formatted {
+        case "Codex", "Antigravity":
+            return formatted
+        default:
+            return "Custom MCP Client"
+        }
     }
 }

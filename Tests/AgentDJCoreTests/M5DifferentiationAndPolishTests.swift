@@ -41,6 +41,47 @@ final class M5DifferentiationAndPolishTests: XCTestCase {
         XCTAssertEqual(payload.sleep_timer_remaining_s, 3000)
         XCTAssertTrue(payload.set_title.contains("专注"))
 
+        // Prior shuffle=true & repeat=one must be cleanly reset when focus_session defaults to shuffle=false
+        _ = try await service.playerModes(shuffle: true, repeatMode: .one)
+        let resetRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "focus_session",
+                arguments: ["duration_minutes": .int(15), "mood": .string("爵士")]
+            ),
+            service: service
+        )
+        XCTAssertEqual(resetRes.isError, false)
+        let resetText = resetRes.content.compactMap { if case .text(let s, _, _) = $0 { return s }; return nil }.first ?? "{}"
+        let resetPayload = try JSONDecoder().decode(FocusSessionResponse.self, from: Data(resetText.utf8))
+        XCTAssertEqual(resetPayload.status.shuffle, false)
+        XCTAssertEqual(resetPayload.status.repeat_mode, "off")
+
+        // Short (<60s) tracks: 10-minute session with 40s lo-fi beats must queue 15 tracks (600s >= 600s),
+        // and a 60-minute session hitting the 50-song cap (2000s < 3600s) must enable repeat=all automatically.
+        let shortTrackService = FakeMusicService(tracks: [
+            TrackSummary(id: "lofi-1", title: "Rain Loop", artist: "LoFi", album: "Beats", duration_s: 40),
+            TrackSummary(id: "lofi-2", title: "Night Loop", artist: "LoFi", album: "Beats", duration_s: 40)
+        ])
+        let short10 = try await shortTrackService.focusSession(
+            queries: ["Loop"],
+            durationMinutes: 10,
+            setTitle: nil,
+            shuffle: false,
+            clientName: "Codex"
+        )
+        XCTAssertGreaterThanOrEqual(short10.total_duration_s, 600)
+        XCTAssertEqual(short10.enqueued_count, 15)
+
+        let long60 = try await shortTrackService.focusSession(
+            queries: ["Loop"],
+            durationMinutes: 60,
+            setTitle: nil,
+            shuffle: false,
+            clientName: "Codex"
+        )
+        XCTAssertEqual(long60.enqueued_count, 50)
+        XCTAssertEqual(long60.status.repeat_mode, "all")
+
         // Validation errors: out-of-range duration & missing mood/queries
         let invalidDuration = await ToolDispatcher.execute(
             params: CallTool.Parameters(
@@ -182,6 +223,75 @@ final class M5DifferentiationAndPolishTests: XCTestCase {
         XCTAssertEqual(decoded.status.state, "playing")
         XCTAssertEqual(decoded.last_modified_client, "Codex")
 
+        // 4. Semantic fingerprint must ignore ticking elapsed_s & sleep_timer_remaining_s seconds
+        let subState = ResourceSubscriptionState()
+        let baseSnap = NowPlayingResourcePayload(
+            status: PlayerStatusSnapshot(
+                state: "playing",
+                authorization_status: "authorized",
+                set_title: "专注",
+                current_track: TrackSummary(id: "1", title: "A", artist: "B", album: "C", duration_s: 200),
+                elapsed_s: 12.5,
+                queue_position: 1,
+                queue_count: 3,
+                shuffle: false,
+                repeat_mode: "off",
+                sleep_timer_remaining_s: 1500
+            ),
+            last_modified_client: "Codex",
+            last_modified_at: "2026-12-05T12:00:00Z",
+            up_next: [],
+            up_next_count: 2,
+            up_next_duration_s: 400
+        )
+        let tickedSnap = NowPlayingResourcePayload(
+            status: PlayerStatusSnapshot(
+                state: "playing",
+                authorization_status: "authorized",
+                set_title: "专注",
+                current_track: TrackSummary(id: "1", title: "A", artist: "B", album: "C", duration_s: 200),
+                elapsed_s: 14.0,
+                queue_position: 1,
+                queue_count: 3,
+                shuffle: false,
+                repeat_mode: "off",
+                sleep_timer_remaining_s: 1498
+            ),
+            last_modified_client: "Codex",
+            last_modified_at: "2026-12-05T12:00:00Z",
+            up_next: [],
+            up_next_count: 2,
+            up_next_duration_s: 400
+        )
+        let pausedSnap = NowPlayingResourcePayload(
+            status: PlayerStatusSnapshot(
+                state: "paused",
+                authorization_status: "authorized",
+                set_title: "专注",
+                current_track: TrackSummary(id: "1", title: "A", artist: "B", album: "C", duration_s: 200),
+                elapsed_s: 14.0,
+                queue_position: 1,
+                queue_count: 3,
+                shuffle: false,
+                repeat_mode: "off",
+                sleep_timer_remaining_s: 1498
+            ),
+            last_modified_client: "Codex",
+            last_modified_at: "2026-12-05T12:00:00Z",
+            up_next: [],
+            up_next_count: 2,
+            up_next_duration_s: 400
+        )
+        let baseJSON = String(data: try JSONEncoder().encode(baseSnap), encoding: .utf8)
+        let tickedJSON = String(data: try JSONEncoder().encode(tickedSnap), encoding: .utf8)
+        let pausedJSON = String(data: try JSONEncoder().encode(pausedSnap), encoding: .utf8)
+
+        await subState.syncFingerprint(fromJSON: baseJSON)
+        let changedOnTick = await subState.recordObservedNowPlaying(tickedJSON)
+        XCTAssertFalse(changedOnTick, "Ticking elapsed_s/countdown must NOT spam ResourceUpdatedNotification")
+        let changedOnPause = await subState.recordObservedNowPlaying(pausedJSON)
+        XCTAssertTrue(changedOnPause, "State change playing -> paused MUST trigger ResourceUpdatedNotification")
+
         await client.disconnect()
         await server.stop()
     }
@@ -296,13 +406,16 @@ final class M5DifferentiationAndPolishTests: XCTestCase {
             networkConstrained: true,
             recentIPCCalls: [
                 (iso.string(from: now.addingTimeInterval(-120)), "codex-mcp-client", "focus_session"),
+                (iso.string(from: now.addingTimeInterval(-60)), secretExecPath, "player_status"),
+                ("not-an-iso-date", "codex-mcp-client", "player_status"),
                 (iso.string(from: now.addingTimeInterval(-8 * 86_400)), "antigravity-client", "queue_play")
             ]
         )
 
         XCTAssertEqual(report.connected_clients_7d.count, 1)
         XCTAssertEqual(report.permission_events_7d.count, 1)
-        XCTAssertEqual(report.recent_tool_calls_7d.count, 1)
+        XCTAssertEqual(report.recent_tool_calls_7d.count, 2)
+        XCTAssertEqual(report.recent_tool_calls_7d[1].client_name, "Custom MCP Client")
 
         let jsonString = String(data: try DiagnosticReportBuilder.encodeJSON(report), encoding: .utf8) ?? ""
         for forbidden in [secretSongTitle, secretSetTitle, "SecretArtistName", "SecretAlbumName", secretExecPath, "PrivatePerson"] {

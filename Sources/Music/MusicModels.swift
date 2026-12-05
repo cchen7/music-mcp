@@ -83,6 +83,28 @@ public struct NowPlayingResourcePayload: Codable, Hashable, Sendable {
         self.up_next_count = up_next_count
         self.up_next_duration_s = up_next_duration_s
     }
+
+    /// Semantic state digest excluding continuously ticking `elapsed_s` and `sleep_timer_remaining_s` seconds,
+    /// so `resources/subscribe` notifies clients on genuine track/state/mode/queue changes rather than every clock tick.
+    public var semanticFingerprint: String {
+        let upNextIDs = up_next.map { "\($0.entry_id):\($0.song_id)" }.joined(separator: ",")
+        let timerArmed = (status.sleep_timer_remaining_s != nil)
+        return [
+            status.state,
+            status.authorization_status,
+            status.set_title ?? "",
+            status.current_track?.id ?? "",
+            status.queue_position.map(String.init) ?? "",
+            status.queue_count.map(String.init) ?? "",
+            String(status.shuffle),
+            status.repeat_mode,
+            String(timerArmed),
+            last_modified_client ?? "",
+            last_modified_at ?? "",
+            String(up_next_count),
+            upNextIDs
+        ].joined(separator: "|")
+    }
 }
 
 public struct ArtistDetailsResponse: Codable, Hashable, Sendable {

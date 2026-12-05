@@ -353,4 +353,68 @@ struct AppStrings {
     }
     var openMenuBarSettings: String { tr("打开菜单栏设置", "Open Menu Bar Settings") }
     var okButton: String { tr("好", "OK") }
+    var copyCommandHelp: String { tr("复制命令", "Copy Command") }
+    var copyCommandAccessibility: String { tr("复制命令", "Copy Command") }
+    var copiedCommandAccessibility: String { tr("已复制命令", "Command Copied") }
+    var menuBarSampleClock: String { tr("周六 22:30", "Sat 22:30") }
+
+    func localizedClientName(_ raw: String) -> String {
+        if raw == "本机 AI" {
+            return tr("本机 AI", "Local AI")
+        }
+        return raw
+    }
+
+    func localizedConsentOutcome(_ outcome: ConsentOutcome) -> String {
+        switch outcome {
+        case .allowed:
+            return tr("已允许", "Allowed")
+        case .declined:
+            return tr("已拒绝（以后再说）", "Declined (Not Now)")
+        case .timedOut:
+            return tr("已超时", "Timed Out")
+        }
+    }
+
+    func localizedAuditIntent(toolName: String, rawSummary: String) -> String {
+        guard isEN else { return rawSummary }
+        let digits = rawSummary.split(whereSeparator: { !$0.isNumber }).first.flatMap { Int($0) }
+        switch toolName {
+        case "history_recent":
+            return "Read recent listening history"
+        case "history_top":
+            return "Read top songs and artists"
+        case "library_search":
+            return "Search personal library"
+        case "library_playlists":
+            return "List personal playlists"
+        case "playlist_tracks":
+            return "Read personal playlist tracks"
+        case "album_tracks":
+            return "Read library album tracks"
+        case "artist_details":
+            return "Read library artist details"
+        case "collection_play":
+            return "Play personal library collection"
+        case "playlist_create":
+            if let digits, digits > 0 {
+                return "Create playlist (\(digits) songs)"
+            }
+            return "Create playlist"
+        case "playlist_append":
+            if let digits, digits > 0 {
+                return "Append songs to playlist (\(digits) songs)"
+            }
+            return "Append songs to playlist"
+        case "library_add":
+            if let digits, digits > 0 {
+                return "Add to library (\(digits) items)"
+            }
+            return "Add to library"
+        case "song_rate":
+            return "Rate song (Love / Dislike)"
+        default:
+            return "Access music library"
+        }
+    }
 }
