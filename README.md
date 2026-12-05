@@ -115,8 +115,8 @@ AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装
 ### 本地构建与运行
 
 ```bash
-# 1. 在 Config/Local.xcconfig 填入你的签名信息（该文件已被 .gitignore 忽略，不会提交）：
-#    PRODUCT_BUNDLE_IDENTIFIER = dev.agentdj.app
+# 1. 在 Config/Local.xcconfig 填入你自己的唯一 Bundle ID（需在开发者后台勾选 MusicKit）与签名信息：
+#    PRODUCT_BUNDLE_IDENTIFIER = <YOUR_BUNDLE_ID>   # 例如 com.yourname.agentdj
 #    DEVELOPMENT_TEAM = <YOUR_TEAM_ID>
 #    CODE_SIGN_STYLE = Automatic
 #    CODE_SIGN_IDENTITY = Apple Development
@@ -144,7 +144,7 @@ agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdi
 AgentDJ 的所有本机状态仅保存在系统沙盒容器内，不写入系统全局目录。如需彻底卸载清理：
 1. 在菜单栏点击 **「退出 AgentDJ」**（或在设置里先关闭「开机时自动启动」）；
 2. 将 `/Applications/AgentDJ.app` 移入废纸篓；
-3. 删除沙盒容器目录：`rm -rf ~/Library/Containers/dev.agentdj.app`；
+3. 删除沙盒容器目录：`rm -rf ~/Library/Containers/<YOUR_BUNDLE_ID>`（默认 `dev.agentdj.app`），如需重置媒体授权可执行 `tccutil reset MediaLibrary <YOUR_BUNDLE_ID>`；
 4. 在终端移除客户端配置：`codex mcp remove agentdj` / `agy mcp remove agentdj`。
 
 <br />
@@ -202,7 +202,7 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
    codex mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
    agy mcp add agentdj -- '/Applications/AgentDJ.app/Contents/MacOS/AgentDJ' --stdio
    ```
-3. **Clean Uninstall**: Quit AgentDJ from the menu bar, remove `/Applications/AgentDJ.app`, delete its sandbox container (`rm -rf ~/Library/Containers/dev.agentdj.app`), and run `codex mcp remove agentdj` / `agy mcp remove agentdj`.
+3. **Clean Uninstall**: Quit AgentDJ from the menu bar, remove `/Applications/AgentDJ.app`, delete its sandbox container (`rm -rf ~/Library/Containers/<YOUR_BUNDLE_ID>`, default `dev.agentdj.app`; optional TCC reset: `tccutil reset MediaLibrary <YOUR_BUNDLE_ID>`), and run `codex mcp remove agentdj` / `agy mcp remove agentdj`.
 
 ---
 
