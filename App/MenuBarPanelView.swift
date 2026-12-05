@@ -205,6 +205,9 @@ final class MenuBarPanelModel: ObservableObject {
         isPanelVisible = visible
         updatePollTimerState()
         if visible {
+            if !suppressConsentWindow, let prompt = permissionSnapshot.activePrompt {
+                ConsentWindowController.shared.sync(with: prompt, model: self)
+            }
             if uiState.canPlayCatalog == false {
                 recheckStatus()
             } else {

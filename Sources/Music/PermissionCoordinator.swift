@@ -325,6 +325,16 @@ public actor PermissionCoordinator {
             let outcome = await withCheckedContinuation { (cont: CheckedContinuation<ConsentOutcome, Never>) in
                 activeContext?.waiters.append(cont)
             }
+            appendAudit(
+                ConsentAuditEntry(
+                    timestamp: clock(),
+                    tier: tier,
+                    clientName: clientDisplay,
+                    toolName: toolName,
+                    actionSummary: sanitizedIntent,
+                    outcome: outcome
+                )
+            )
             try handleOutcome(outcome, for: tier)
             return
         }
@@ -396,8 +406,11 @@ public actor PermissionCoordinator {
         }
 
         if !promptQueue.isEmpty {
-            let next = promptQueue.removeFirst()
-            next.continuation.resume(returning: true)
+            let queued = promptQueue
+            promptQueue.removeAll()
+            for item in queued {
+                item.continuation.resume(returning: true)
+            }
         }
     }
 
@@ -503,8 +516,12 @@ public actor PermissionCoordinator {
             return "查看歌单列表"
         case "playlist_tracks":
             return "读取个人歌单曲目"
+        case "album_tracks":
+            return "读取资料库专辑曲目"
+        case "artist_details":
+            return "读取资料库艺人详情"
         case "collection_play":
-            return "播放个人歌单"
+            return "播放个人资料库集合"
         case "playlist_create":
             if let itemCount, itemCount > 0 {
                 return "新建歌单（\(itemCount) 首）"

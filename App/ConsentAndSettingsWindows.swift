@@ -81,6 +81,8 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
             defer: false
         )
         newPanel.isReleasedWhenClosed = false
+        newPanel.hidesOnDeactivate = false
+        newPanel.isFloatingPanel = true
         newPanel.titleVisibility = .hidden
         newPanel.titlebarAppearsTransparent = true
         newPanel.isMovableByWindowBackground = true
@@ -93,8 +95,9 @@ final class ConsentWindowController: NSObject, NSWindowDelegate {
         newPanel.center()
 
         self.panel = newPanel
-        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSApplication.shared.activate()
         newPanel.makeKeyAndOrderFront(nil)
+        newPanel.orderFrontRegardless()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -188,7 +191,7 @@ private struct ConsentPromptView: View {
 
             Text(
                 isWriteTier
-                    ? "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。你随时可以在面板或设置里关闭。"
+                    ? "改动会写进你的 Apple Music 资料库，并可能同步到你的其他设备。该结果也会返回给 \(prompt.clientName) 的 AI 服务提供方。你随时可以在面板或设置里关闭。"
                     : "这些信息会发送给 \(prompt.clientName) 及其背后的 AI 服务提供方。你随时可以在面板或设置里关闭。"
             )
             .font(.caption)

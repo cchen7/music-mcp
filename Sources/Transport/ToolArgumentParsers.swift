@@ -600,10 +600,10 @@ enum M2ToolArgumentParsers {
                 hint: "Pass a personal playlist ID ('p.*') from library_playlists or playlist_create."
             )
         }
-        guard !playlistID.hasPrefix("pl.") else {
+        guard playlistID.hasPrefix("p."), playlistID.count > 2 else {
             throw AgentDJToolError(
                 code: .invalidArguments,
-                message: "Cannot append songs to an Apple Music editorial playlist ('\(playlistID)').",
+                message: "playlist_append requires a personal library playlist ID starting with 'p.' (got '\(playlistID)').",
                 hint: "Pass a personal library playlist ID ('p.*') from library_playlists or playlist_create."
             )
         }

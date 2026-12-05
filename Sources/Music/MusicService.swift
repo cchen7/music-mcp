@@ -524,7 +524,7 @@ public actor FakeMusicService: MusicService {
         let playableInitial = (tracks ?? defaultSongs).filter(\.playable)
         self.personalLibraryItems = playableInitial + [
             TrackSummary(
-                id: "fake-album-001",
+                id: "l.fake-lib-album-001",
                 kind: "album",
                 title: "Kind of Blue",
                 artist: "Miles Davis",
@@ -533,7 +533,7 @@ public actor FakeMusicService: MusicService {
                 url: "https://music.apple.com/cn/album/kind-of-blue/268443092"
             ),
             TrackSummary(
-                id: "fake-artist-001",
+                id: "r.fake-lib-artist-001",
                 kind: "artist",
                 title: "Miles Davis",
                 artist: "Miles Davis",
@@ -622,12 +622,18 @@ public actor FakeMusicService: MusicService {
         limitPerSection: Int
     ) async throws -> ArtistDetailsResponse {
         try requireAuthorized()
+        var effectiveName = artistName
+        if let rawID = artistID, rawID.hasPrefix("artist:") && effectiveName == nil {
+            effectiveName = String(rawID.dropFirst("artist:".count))
+        }
         let artist: TrackSummary
-        if let artistID, let match = catalogPool.first(where: { $0.kind == "artist" && $0.id == artistID }) {
+        if let artistID,
+           let match = (catalogPool + personalLibraryItems).first(where: { $0.kind == "artist" && $0.id == artistID })
+        {
             artist = match
-        } else if let artistName,
-                  let match = catalogPool.first(where: {
-                      $0.kind == "artist" && $0.title.lowercased().contains(artistName.lowercased())
+        } else if let effectiveName,
+                  let match = (catalogPool + personalLibraryItems).first(where: {
+                      $0.kind == "artist" && $0.title.lowercased().contains(effectiveName.lowercased())
                   })
         {
             artist = match
@@ -668,7 +674,7 @@ public actor FakeMusicService: MusicService {
 
     public func albumTracks(albumID: String) async throws -> AlbumTracksResponse {
         try requireAuthorized()
-        guard let album = catalogPool.first(where: { $0.kind == "album" && $0.id == albumID }) else {
+        guard let album = (catalogPool + personalLibraryItems).first(where: { $0.kind == "album" && $0.id == albumID }) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Album '\(albumID)' was not found.",
@@ -861,7 +867,7 @@ public actor FakeMusicService: MusicService {
             )
         }
 
-        guard let collection = catalogPool.first(where: { $0.kind == kind.rawValue && $0.id == id }) else {
+        guard let collection = (catalogPool + personalLibraryItems).first(where: { $0.kind == kind.rawValue && $0.id == id }) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "\(kind.rawValue.capitalized) '\(id)' was not found.",

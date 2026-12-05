@@ -48,10 +48,28 @@ extension MusicKitMusicService {
         _ = try requireAuthorizedStatus()
         let clampedLimit = min(max(1, limitPerSection), ToolCatalog.maxSearchLimitPerType)
 
+        var effectiveID = artistID
+        var effectiveName = artistName
+        if let rawID = artistID {
+            if rawID.hasPrefix("artist:") {
+                let extracted = String(rawID.dropFirst("artist:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                effectiveID = nil
+                if effectiveName == nil && !extracted.isEmpty {
+                    effectiveName = extracted
+                }
+            } else if rawID.hasPrefix("r.") {
+                let resolvedRef = try await resolveLibraryArtistReference(artistID: rawID)
+                effectiveID = resolvedRef.catalogID
+                if effectiveName == nil {
+                    effectiveName = resolvedRef.fallbackName
+                }
+            }
+        }
+
         do {
             let resolved = try await Self.fetchHydratedArtist(
-                artistID: artistID,
-                artistName: artistName,
+                artistID: effectiveID,
+                artistName: effectiveName,
                 include: include,
                 limit: clampedLimit
             )
@@ -73,7 +91,12 @@ extension MusicKitMusicService {
     public func albumTracks(albumID: String) async throws -> AlbumTracksResponse {
         _ = try requireAuthorizedStatus()
         do {
-            let resolved = try await Self.fetchHydratedAlbumTracks(albumID: albumID)
+            let resolved: (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if albumID.hasPrefix("l.") {
+                resolved = try await fetchPersonalAlbumForPlayback(albumID: albumID)
+            } else {
+                resolved = try await Self.fetchHydratedAlbumTracks(albumID: albumID)
+            }
             for (songID, summary, artURL, artObj) in resolved.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
@@ -158,11 +181,16 @@ extension MusicKitMusicService {
 
         switch kind {
         case .album:
-            let albumData = try await Self.fetchHydratedAlbumTracks(albumID: id)
+            let albumData: (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if id.hasPrefix("l.") {
+                albumData = try await fetchPersonalAlbumForPlayback(albumID: id)
+            } else {
+                albumData = try await Self.fetchHydratedAlbumTracks(albumID: id)
+            }
             for (songID, summary, artURL, artObj) in albumData.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
-            let playableSongs = albumData.cachedSongs.filter { $0.1.playable }
+            let playableSongs = albumData.cachedSongs.filter { $0.1.playable && Self.isValidCatalogStoreSongID($0.0) }
             guard !playableSongs.isEmpty else {
                 throw AgentDJToolError(
                     code: .notInRegion,

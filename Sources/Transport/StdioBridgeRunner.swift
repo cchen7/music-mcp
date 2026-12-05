@@ -102,6 +102,15 @@ public enum ToolDispatcher {
 
             case ToolCatalog.artistDetails.name:
                 let parsed = try M2ToolArgumentParsers.parseArtistDetails(params.arguments)
+                if parsed.artistID?.hasPrefix("r.") == true {
+                    try await enforcePermissionIfNeeded(
+                        tier: .t1,
+                        toolName: params.name,
+                        service: service,
+                        permissionCoordinator: permissionCoordinator,
+                        clientInfo: clientInfo
+                    )
+                }
                 let response = try await service.artistDetails(
                     artistID: parsed.artistID,
                     artistName: parsed.artistName,
@@ -112,6 +121,15 @@ public enum ToolDispatcher {
 
             case ToolCatalog.albumTracks.name:
                 let albumID = try M2ToolArgumentParsers.parseAlbumTracks(params.arguments)
+                if albumID.hasPrefix("l.") {
+                    try await enforcePermissionIfNeeded(
+                        tier: .t1,
+                        toolName: params.name,
+                        service: service,
+                        permissionCoordinator: permissionCoordinator,
+                        clientInfo: clientInfo
+                    )
+                }
                 let response = try await service.albumTracks(albumID: albumID)
                 return try encodeSuccess(response)
 
@@ -154,7 +172,9 @@ public enum ToolDispatcher {
 
             case ToolCatalog.collectionPlay.name:
                 let parsed = try M2ToolArgumentParsers.parseCollectionPlay(params.arguments)
-                if parsed.kind == .playlist && parsed.id.hasPrefix("p.") {
+                let isPersonalCollection = (parsed.kind == .playlist && parsed.id.hasPrefix("p."))
+                    || (parsed.kind == .album && parsed.id.hasPrefix("l."))
+                if isPersonalCollection {
                     try await enforcePermissionIfNeeded(
                         tier: .t1,
                         toolName: params.name,

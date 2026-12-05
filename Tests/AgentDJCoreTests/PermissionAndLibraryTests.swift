@@ -360,5 +360,115 @@ final class PermissionAndLibraryTests: XCTestCase {
         XCTAssertEqual(pl.title, "深夜专注")
         XCTAssertEqual(pl.description, "写代码专用")
         XCTAssertTrue(pl.can_edit)
+
+        // Unmatched uploaded local song ('i.*' without catalogId) must report playable=false;
+        // library-albums ('l.*') with catalog relationship map to numeric catalog ID
+        let mixedJSON = Data(
+            #"""
+            {
+              "data": [
+                {
+                  "id": "i.uploadedOnly",
+                  "type": "library-songs",
+                  "attributes": {
+                    "name": "Home Demo",
+                    "artistName": "Local Artist",
+                    "durationInMillis": 120000,
+                    "playParams": { "id": "i.uploadedOnly", "kind": "song", "isLibrary": true }
+                  }
+                },
+                {
+                  "id": "l.qrRWYhq",
+                  "type": "library-albums",
+                  "attributes": {
+                    "name": "Kind of Blue",
+                    "artistName": "Miles Davis"
+                  },
+                  "relationships": {
+                    "catalog": {
+                      "data": [{ "id": "268443092", "type": "albums" }]
+                    }
+                  }
+                }
+              ]
+            }
+            """#.utf8
+        )
+        let mixedEnv = try JSONDecoder().decode(AppleMusicWebCodec.DataEnvelope.self, from: mixedJSON)
+        let uploadedMapped = AppleMusicWebCodec.mapSongOrItem(mixedEnv.data[0])
+        XCTAssertEqual(uploadedMapped.summary.id, "i.uploadedOnly")
+        XCTAssertFalse(uploadedMapped.summary.playable, "Uploaded song without catalogId cannot be enqueued via store queue")
+
+        let libAlbumMapped = AppleMusicWebCodec.mapSongOrItem(mixedEnv.data[1])
+        XCTAssertEqual(libAlbumMapped.summary.id, "268443092", "Library album with catalog relation maps to catalog album ID")
+        XCTAssertTrue(libAlbumMapped.summary.playable)
+
+        XCTAssertFalse(MusicKitMusicService.isSafeLibraryIdentifier("."))
+        XCTAssertFalse(MusicKitMusicService.isSafeLibraryIdentifier(".."))
+        XCTAssertFalse(MusicKitMusicService.isSafeLibraryIdentifier("p..evil"))
+        XCTAssertTrue(MusicKitMusicService.isSafeLibraryIdentifier("p.abc123XYZ"))
+    }
+
+    func testLibraryAlbumAndArtistT1ChainAndCoalescedAuditEntries() async throws {
+        let service = FakeMusicService()
+        let coordinator = PermissionCoordinator(
+            consentTimeoutSeconds: 5.0,
+            declineCooldownSeconds: 30.0,
+            presenterAttached: true
+        )
+
+        // Without T1 enabled, l.* album_tracks must prompt/fail when declined; when allowed, two concurrent T1 calls both succeed & log
+        Task {
+            try? await Task.sleep(nanoseconds: 30_000_000)
+            await coordinator.resolveActivePrompt(decision: .allow)
+        }
+
+        async let searchCall = ToolDispatcher.execute(
+            params: CallTool.Parameters(
+                name: "library_search",
+                arguments: [
+                    "text": .string("Miles"),
+                    "types": .array([.string("album"), .string("artist")])
+                ]
+            ),
+            service: service,
+            permissionCoordinator: coordinator,
+            clientInfo: Client.Info(name: "codex-mcp-client", version: "0.172.0")
+        )
+        async let recentCall = ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "history_recent", arguments: [:]),
+            service: service,
+            permissionCoordinator: coordinator,
+            clientInfo: Client.Info(name: "codex-mcp-client", version: "0.172.0")
+        )
+
+        let (searchRes, recentRes) = await (searchCall, recentCall)
+        XCTAssertEqual(searchRes.isError, false)
+        XCTAssertEqual(recentRes.isError, false)
+
+        let snap = await coordinator.snapshot()
+        XCTAssertEqual(snap.recentRequests.count, 2, "Both coalesced T1 calls must record an audit entry")
+
+        // Follow-up album_tracks('l.*') and artist_details('r.*' & 'artist:...') succeed seamlessly
+        let lAlbumRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "album_tracks", arguments: ["album_id": .string("l.fake-lib-album-001")]),
+            service: service,
+            permissionCoordinator: coordinator
+        )
+        XCTAssertEqual(lAlbumRes.isError, false)
+
+        let rArtistRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "artist_details", arguments: ["artist_id": .string("r.fake-lib-artist-001")]),
+            service: service,
+            permissionCoordinator: coordinator
+        )
+        XCTAssertEqual(rArtistRes.isError, false)
+
+        let synthArtistRes = await ToolDispatcher.execute(
+            params: CallTool.Parameters(name: "artist_details", arguments: ["artist_id": .string("artist:Miles Davis")]),
+            service: service,
+            permissionCoordinator: coordinator
+        )
+        XCTAssertEqual(synthArtistRes.isError, false)
     }
 }

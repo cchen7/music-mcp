@@ -179,7 +179,7 @@ public enum AppleMusicWebCodec {
             }
         }()
 
-        let effectiveID = (normalizedKind == "song") ? (resolvedCatalogID ?? res.id) : res.id
+        let effectiveID = (normalizedKind == "playlist") ? res.id : (resolvedCatalogID ?? res.id)
         let title = attrs?.name ?? catalogAttrs?.name ?? ""
         let artist = attrs?.artistName ?? attrs?.curatorName ?? catalogAttrs?.artistName ?? (normalizedKind == "artist" ? title : "")
         let album = attrs?.albumName ?? catalogAttrs?.albumName ?? (normalizedKind == "album" ? title : "")
@@ -189,7 +189,10 @@ public enum AppleMusicWebCodec {
         let isPlayable: Bool = {
             if normalizedKind == "artist" { return false }
             if normalizedKind == "song" {
-                return resolvedCatalogID != nil || attrs?.playParams != nil
+                return resolvedCatalogID != nil
+            }
+            if normalizedKind == "album" {
+                return resolvedCatalogID != nil || res.id.hasPrefix("l.")
             }
             return attrs?.playParams != nil || res.type.hasPrefix("library-")
         }()
@@ -403,12 +406,21 @@ extension MusicKitMusicService {
         }.joined(separator: ",")
 
         var comps = URLComponents(string: "https://api.music.apple.com/v1/me/library/search")!
-        comps.queryItems = [
+        var queryItems: [URLQueryItem] = [
             URLQueryItem(name: "term", value: text),
             URLQueryItem(name: "types", value: apiTypes),
-            URLQueryItem(name: "limit", value: "\(clamped)"),
-            URLQueryItem(name: "include[library-songs]", value: "catalog")
+            URLQueryItem(name: "limit", value: "\(clamped)")
         ]
+        if types.contains(.song) {
+            queryItems.append(URLQueryItem(name: "include[library-songs]", value: "catalog"))
+        }
+        if types.contains(.album) {
+            queryItems.append(URLQueryItem(name: "include[library-albums]", value: "catalog"))
+        }
+        if types.contains(.artist) {
+            queryItems.append(URLQueryItem(name: "include[library-artists]", value: "catalog"))
+        }
+        comps.queryItems = queryItems
 
         let (status, data) = try await sendWebRequest(url: comps.url!, method: .get, body: nil)
         if status == 401 || status == 403 {
@@ -745,10 +757,89 @@ extension MusicKitMusicService {
         )
     }
 
+    func fetchPersonalAlbumForPlayback(
+        albumID: String
+    ) async throws -> (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)]) {
+        guard Self.isSafeLibraryIdentifier(albumID) else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "Invalid personal album_id '\(albumID)'.",
+                hint: "Call library_search or catalog_search with types=[\"album\"] first."
+            )
+        }
+
+        var metaComps = URLComponents(string: "https://api.music.apple.com/v1/me/library/albums/\(albumID)")!
+        metaComps.queryItems = [URLQueryItem(name: "include", value: "catalog,tracks")]
+        let (metaStatus, metaData) = try await sendWebRequest(url: metaComps.url!, method: .get, body: nil)
+        if metaStatus == 401 || metaStatus == 403 {
+            throw noCloudLibrarySubscriptionError()
+        }
+        if metaStatus == 404 {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "Personal library album '\(albumID)' was not found.",
+                hint: "Call library_search with types=[\"album\"] first."
+            )
+        }
+        guard (200..<300).contains(metaStatus),
+              let albResource = try? JSONDecoder().decode(AppleMusicWebCodec.DataEnvelope.self, from: metaData).data.first
+        else {
+            throw upstreamWebError(status: metaStatus, context: "library album")
+        }
+
+        let albMapped = AppleMusicWebCodec.mapSongOrItem(albResource)
+        var tracksComps = URLComponents(string: "https://api.music.apple.com/v1/me/library/albums/\(albumID)/tracks")!
+        tracksComps.queryItems = [
+            URLQueryItem(name: "limit", value: "100"),
+            URLQueryItem(name: "include", value: "catalog")
+        ]
+        let (trStatus, trData) = try await sendWebRequest(url: tracksComps.url!, method: .get, body: nil)
+        var tracks: [TrackSummary] = []
+        var cachedSongs: [(String, TrackSummary, URL?, Artwork?)] = []
+
+        let rawTracks: [AppleMusicWebCodec.Resource]
+        if (200..<300).contains(trStatus),
+           let trEnv = try? JSONDecoder().decode(AppleMusicWebCodec.DataEnvelope.self, from: trData)
+        {
+            rawTracks = trEnv.data
+        } else {
+            rawTracks = albResource.relationships?.tracks?.data ?? []
+        }
+
+        for item in rawTracks {
+            let mapped = AppleMusicWebCodec.mapSongOrItem(item)
+            tracks.append(mapped.summary)
+            if let cid = mapped.catalogStoreID {
+                cachedSongs.append((cid, mapped.summary, mapped.artworkURL ?? albMapped.artworkURL, nil))
+            }
+        }
+
+        return (
+            AlbumTracksResponse(album: albMapped.summary, track_count: tracks.count, tracks: tracks),
+            cachedSongs
+        )
+    }
+
+    func resolveLibraryArtistReference(
+        artistID: String
+    ) async throws -> (catalogID: String?, fallbackName: String?) {
+        guard Self.isSafeLibraryIdentifier(artistID) else { return (nil, nil) }
+        var comps = URLComponents(string: "https://api.music.apple.com/v1/me/library/artists/\(artistID)")!
+        comps.queryItems = [URLQueryItem(name: "include", value: "catalog")]
+        let (status, data) = try await sendWebRequest(url: comps.url!, method: .get, body: nil)
+        guard (200..<300).contains(status),
+              let res = try? JSONDecoder().decode(AppleMusicWebCodec.DataEnvelope.self, from: data).data.first
+        else {
+            return (nil, nil)
+        }
+        let mapped = AppleMusicWebCodec.mapSongOrItem(res)
+        return (mapped.catalogStoreID, mapped.summary.title.isEmpty ? nil : mapped.summary.title)
+    }
+
     // MARK: - Internal Helpers
 
     public nonisolated static func isSafeLibraryIdentifier(_ id: String) -> Bool {
-        guard !id.isEmpty, id.count <= 128 else { return false }
+        guard !id.isEmpty, id.count <= 128, id != ".", !id.contains("..") else { return false }
         return id.allSatisfy { ch in
             ch.isASCII && (ch.isLetter || ch.isNumber || ch == "." || ch == "-" || ch == "_")
         }
