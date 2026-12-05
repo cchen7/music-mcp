@@ -111,6 +111,10 @@ struct CopyableCodeBlockView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
         )
+        .onChange(of: code) {
+            resetTask?.cancel()
+            didCopy = false
+        }
     }
 
     private func triggerCopiedFeedback() {
@@ -143,8 +147,9 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
     func show(tab: ConnectWindowTab = .quick, model: MenuBarPanelModel) {
         selectedTab = tab
         if let existing = window {
-            NSApplication.shared.activate()
+            NSApplication.shared.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
+            existing.orderFrontRegardless()
             return
         }
 
@@ -152,20 +157,22 @@ final class ConnectWindowController: NSObject, ObservableObject, NSWindowDelegat
         let hosting = NSHostingView(rootView: rootView)
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 470),
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 510),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         newWindow.isReleasedWhenClosed = false
+        newWindow.collectionBehavior = [.moveToActiveSpace]
         newWindow.title = "连接你的 AI"
         newWindow.contentView = hosting
         newWindow.delegate = self
         newWindow.center()
 
         self.window = newWindow
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
+        newWindow.orderFrontRegardless()
     }
 }
 
@@ -202,7 +209,7 @@ private struct ConnectAIWindowView: View {
         .padding(.horizontal, 24)
         .padding(.top, 14)
         .padding(.bottom, 22)
-        .frame(width: 640, height: 430, alignment: .top)
+        .frame(width: 640, height: 510, alignment: .top)
     }
 
     private var quickSetupContent: some View {
@@ -227,6 +234,7 @@ private struct ConnectAIWindowView: View {
                     detail: "AI 会自己改好配置，再调用 player_status 验证。"
                 )
             }
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 Text("设置提示词预览")
@@ -311,10 +319,12 @@ private struct ConnectAIWindowView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.primary.opacity(0.05))
@@ -397,6 +407,7 @@ private struct ConnectAIWindowView: View {
                 CopyableCodeBlockView(code: client.addCommand(executablePath: execPath)) {
                     model.copyManualCommandToPasteboard(for: client)
                 }
+                .id(client)
 
                 Text(client.verificationHint)
                     .font(.caption)
@@ -533,8 +544,9 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
     func showIfNeeded(model: MenuBarPanelModel) {
         self.model = model
         if let existing = window {
-            NSApplication.shared.activate()
+            NSApplication.shared.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
+            existing.orderFrontRegardless()
             return
         }
 
@@ -544,12 +556,13 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: rootView)
 
         let newWindow = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 510),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         newWindow.isReleasedWhenClosed = false
+        newWindow.collectionBehavior = [.moveToActiveSpace]
         newWindow.titleVisibility = .hidden
         newWindow.titlebarAppearsTransparent = true
         newWindow.isMovableByWindowBackground = true
@@ -560,8 +573,9 @@ final class OnboardingWindowController: NSObject, NSWindowDelegate {
         newWindow.center()
 
         self.window = newWindow
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         newWindow.makeKeyAndOrderFront(nil)
+        newWindow.orderFrontRegardless()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -579,20 +593,21 @@ private struct FirstLaunchOnboardingView: View {
     let onFinish: () -> Void
 
     @State private var step: Int = 0
-    @State private var copiedPrompt = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            switch step {
-            case 0:
-                welcomeStep
-            case 1:
-                connectStep
-            default:
-                menuBarLocationStep
+        VStack(spacing: 0) {
+            Group {
+                switch step {
+                case 0:
+                    welcomeStep
+                case 1:
+                    connectStep
+                default:
+                    menuBarLocationStep
+                }
             }
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 14)
 
             HStack(spacing: 6) {
                 ForEach(0..<3, id: \.self) { idx in
@@ -601,14 +616,14 @@ private struct FirstLaunchOnboardingView: View {
                         .frame(width: 6, height: 6)
                 }
             }
-            .padding(.top, 2)
+            .padding(.bottom, 14)
 
             stepFooter
         }
         .padding(.top, 32)
-        .padding(.bottom, 26)
+        .padding(.bottom, 24)
         .padding(.horizontal, 36)
-        .frame(width: 520, height: 460, alignment: .top)
+        .frame(width: 520, height: 510, alignment: .top)
     }
 
     private var welcomeStep: some View {
@@ -726,9 +741,8 @@ private struct FirstLaunchOnboardingView: View {
             }
         case 1:
             HStack(spacing: 10) {
-                Button(copiedPrompt ? "已复制" : "复制设置提示词") {
+                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
                     model.copySetupPromptToPasteboard()
-                    copiedPrompt = true
                 }
                 .buttonStyle(.borderedProminent)
 
@@ -777,7 +791,7 @@ final class AlreadyRunningWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if let existing = panel {
-            NSApplication.shared.activate()
+            NSApplication.shared.activate(ignoringOtherApps: true)
             existing.makeKeyAndOrderFront(nil)
             existing.orderFrontRegardless()
             return
@@ -804,6 +818,7 @@ final class AlreadyRunningWindowController: NSObject, NSWindowDelegate {
         newPanel.isReleasedWhenClosed = false
         newPanel.hidesOnDeactivate = false
         newPanel.isFloatingPanel = true
+        newPanel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         newPanel.titleVisibility = .hidden
         newPanel.titlebarAppearsTransparent = true
         newPanel.isMovableByWindowBackground = true
@@ -814,7 +829,7 @@ final class AlreadyRunningWindowController: NSObject, NSWindowDelegate {
         newPanel.center()
 
         self.panel = newPanel
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         newPanel.makeKeyAndOrderFront(nil)
         newPanel.orderFrontRegardless()
     }

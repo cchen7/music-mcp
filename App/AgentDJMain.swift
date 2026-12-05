@@ -415,6 +415,12 @@ enum AgentDJEntrypoint {
 final class AgentDJAppDelegate: NSObject, NSApplicationDelegate {
     private let launchUptime = ProcessInfo.processInfo.systemUptime
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            MenuBarPanelModel.shared.onApplicationDidFinishLaunching()
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if ProcessInfo.processInfo.systemUptime - launchUptime > 1.5 {
             MainActor.assumeIsolated {

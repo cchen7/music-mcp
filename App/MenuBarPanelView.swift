@@ -74,6 +74,10 @@ final class MenuBarPanelModel: ObservableObject {
     private var connectionCoordinator: ConnectionCoordinator?
     private var onQuit: (() -> Void)?
     private var suppressConsentWindow = false
+    private var allowOnboardingOnFirstLaunch = false
+    private var hasLoadedInitialConnectionState = false
+    private var hasFinishedAppLaunch = false
+    private var didEvaluateFirstLaunchOnboarding = false
     private var cancellables: Set<AnyCancellable> = []
     private var pollTimer: Timer?
     private var copyFeedbackTask: Task<Void, Never>?
@@ -155,6 +159,9 @@ final class MenuBarPanelModel: ObservableObject {
         self.permissionCoordinator = permissionCoordinator
         self.connectionCoordinator = connectionCoordinator
         self.suppressConsentWindow = suppressConsentWindow
+        self.allowOnboardingOnFirstLaunch = allowOnboardingOnFirstLaunch
+        self.hasLoadedInitialConnectionState = false
+        self.didEvaluateFirstLaunchOnboarding = false
         self.onQuit = onQuit
         cancellables.removeAll()
         stopPollTimer()
@@ -179,13 +186,8 @@ final class MenuBarPanelModel: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.connectionSnapshot = initialConn
-                if allowOnboardingOnFirstLaunch
-                    && !suppressConsentWindow
-                    && !initialConn.hasCompletedOnboarding
-                    && initialConn.connectedClients.isEmpty
-                {
-                    OnboardingWindowController.shared.showIfNeeded(model: self)
-                }
+                self.hasLoadedInitialConnectionState = true
+                self.presentOnboardingIfReady()
             }
         }
 
@@ -291,6 +293,28 @@ final class MenuBarPanelModel: ObservableObject {
         }
     }
 
+    func onApplicationDidFinishLaunching() {
+        hasFinishedAppLaunch = true
+        presentOnboardingIfReady()
+    }
+
+    private func presentOnboardingIfReady() {
+        guard hasFinishedAppLaunch,
+              hasLoadedInitialConnectionState,
+              !didEvaluateFirstLaunchOnboarding
+        else {
+            return
+        }
+        didEvaluateFirstLaunchOnboarding = true
+        if allowOnboardingOnFirstLaunch
+            && !suppressConsentWindow
+            && !connectionSnapshot.hasCompletedOnboarding
+            && connectionSnapshot.connectedClients.isEmpty
+        {
+            OnboardingWindowController.shared.showIfNeeded(model: self)
+        }
+    }
+
     func markOnboardingCompleted() {
         guard let connectionCoordinator else { return }
         Task {
@@ -302,7 +326,7 @@ final class MenuBarPanelModel: ObservableObject {
         guard !isBusy else { return }
         isBusy = true
         lastErrorText = nil
-        NSApplication.shared.activate()
+        NSApplication.shared.activate(ignoringOtherApps: true)
         Task {
             _ = await MusicKitMusicService.requestAuthorizationInteractively()
             if let mk = service as? MusicKitMusicService {

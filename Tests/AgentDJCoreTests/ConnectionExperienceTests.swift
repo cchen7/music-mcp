@@ -77,6 +77,8 @@ final class ConnectionExperienceTests: XCTestCase {
         XCTAssertFalse(snap1.hasCompletedOnboarding)
         XCTAssertTrue(String(describing: snap1).contains("<redacted>"))
         XCTAssertFalse(String(describing: snap1).contains(firstPath))
+        XCTAssertTrue(String(reflecting: Optional(snap1)).contains("<redacted>"))
+        XCTAssertFalse(String(reflecting: Optional(snap1)).contains(firstPath))
 
         let perm = (try FileManager.default.attributesOfItem(atPath: storageURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
         XCTAssertEqual(perm & 0o777, 0o600)

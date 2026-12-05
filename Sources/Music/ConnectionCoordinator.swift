@@ -22,7 +22,7 @@ public struct ConnectedClientRecord: Codable, Identifiable, Equatable, Hashable,
     }
 }
 
-public struct ConnectionSnapshot: Codable, Equatable, Hashable, Sendable, CustomStringConvertible {
+public struct ConnectionSnapshot: Codable, Equatable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let currentExecutablePath: String
     public let needsReconnect: Bool
     public let hasCompletedOnboarding: Bool
@@ -42,6 +42,10 @@ public struct ConnectionSnapshot: Codable, Equatable, Hashable, Sendable, Custom
 
     public var description: String {
         "ConnectionSnapshot(needsReconnect: \(needsReconnect), hasCompletedOnboarding: \(hasCompletedOnboarding), connectedClients: \(connectedClients.count), path: <redacted>)"
+    }
+
+    public var debugDescription: String {
+        description
     }
 }
 
