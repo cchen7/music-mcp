@@ -87,23 +87,31 @@ public struct NowPlayingResourcePayload: Codable, Hashable, Sendable {
     /// Semantic state digest excluding continuously ticking `elapsed_s` and `sleep_timer_remaining_s` seconds,
     /// so `resources/subscribe` notifies clients on genuine track/state/mode/queue changes rather than every clock tick.
     public var semanticFingerprint: String {
-        let upNextIDs = up_next.map { "\($0.entry_id):\($0.song_id)" }.joined(separator: ",")
-        let timerArmed = (status.sleep_timer_remaining_s != nil)
-        return [
-            status.state,
-            status.authorization_status,
-            status.set_title ?? "",
-            status.current_track?.id ?? "",
-            status.queue_position.map(String.init) ?? "",
-            status.queue_count.map(String.init) ?? "",
-            String(status.shuffle),
-            status.repeat_mode,
-            String(timerArmed),
-            last_modified_client ?? "",
-            last_modified_at ?? "",
-            String(up_next_count),
-            upNextIDs
-        ].joined(separator: "|")
+        let upNextIDs: String = up_next.map { "\($0.entry_id):\($0.song_id)" }.joined(separator: ",")
+        let setTitlePart: String = status.set_title ?? ""
+        let trackIDPart: String = status.current_track?.id ?? ""
+        let queuePosPart: String = status.queue_position.map { "\($0)" } ?? ""
+        let queueCountPart: String = status.queue_count.map { "\($0)" } ?? ""
+        let shufflePart: String = status.shuffle ? "1" : "0"
+        let timerPart: String = (status.sleep_timer_remaining_s != nil) ? "1" : "0"
+        let clientPart: String = last_modified_client ?? ""
+        let modTimePart: String = last_modified_at ?? ""
+        let upNextCountPart: String = "\(up_next_count)"
+
+        var out = status.state
+        out += "|" + status.authorization_status
+        out += "|" + setTitlePart
+        out += "|" + trackIDPart
+        out += "|" + queuePosPart
+        out += "|" + queueCountPart
+        out += "|" + shufflePart
+        out += "|" + status.repeat_mode
+        out += "|" + timerPart
+        out += "|" + clientPart
+        out += "|" + modTimePart
+        out += "|" + upNextCountPart
+        out += "|" + upNextIDs
+        return out
     }
 }
 

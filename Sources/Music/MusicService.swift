@@ -370,12 +370,22 @@ extension MusicService {
     public func nowPlayingResourcePayload() async -> NowPlayingResourcePayload {
         let ui = await uiState()
         let isoMod = ui.lastModifiedAt.map { ISO8601DateFormatter().string(from: $0) }
+        let safeArtworkURL: String? = {
+            guard ui.playbackState != "stopped",
+                  let url = ui.currentArtworkURL,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http"
+            else {
+                return nil
+            }
+            return url.absoluteString
+        }()
         let snap = PlayerStatusSnapshot(
             state: ui.playbackState,
             authorization_status: ui.authorizationStatus,
             set_title: ui.setTitle,
             current_track: ui.currentTrack,
-            artwork_url: ui.currentArtworkURL?.absoluteString,
+            artwork_url: safeArtworkURL,
             elapsed_s: ui.elapsedSeconds,
             queue_position: ui.queuePosition,
             queue_count: ui.queueCount,
