@@ -37,6 +37,7 @@ enum PanelStatusBadgeKind: Equatable {
     case ready
     case playing
     case setup
+    case attention
     case searchOnly
 
     var label: String {
@@ -44,13 +45,14 @@ enum PanelStatusBadgeKind: Equatable {
         case .ready: return "已就绪"
         case .playing: return "播放中"
         case .setup: return "需要设置"
+        case .attention: return "需要处理"
         case .searchOnly: return "仅可搜索"
         }
     }
 
     var isOrange: Bool {
         switch self {
-        case .setup, .searchOnly: return true
+        case .setup, .attention, .searchOnly: return true
         case .ready, .playing: return false
         }
     }
@@ -61,11 +63,14 @@ final class MenuBarPanelModel: ObservableObject {
     static let shared = MenuBarPanelModel()
 
     @Published private(set) var uiState: ResidentUIState
+    @Published private(set) var permissionSnapshot: PermissionSnapshot
     @Published var lastErrorText: String?
     @Published private(set) var isBusy: Bool = false
 
     private var service: (any MusicService)?
+    private var permissionCoordinator: PermissionCoordinator?
     private var onQuit: (() -> Void)?
+    private var suppressConsentWindow = false
     private var cancellables: Set<AnyCancellable> = []
     private var pollTimer: Timer?
     private var isPanelVisible = false
@@ -94,10 +99,16 @@ final class MenuBarPanelModel: ObservableObject {
             repeatMode: "off",
             sleepTimerRemainingSeconds: nil
         )
+        self.permissionSnapshot = PermissionSnapshot(
+            sharingEnabled: false,
+            changesEnabled: false,
+            activePrompt: nil,
+            recentRequests: []
+        )
     }
 
     var menuBarIconState: MenuBarIconVisualState {
-        if uiState.authorizationStatus != "authorized" {
+        if uiState.authorizationStatus != "authorized" || permissionSnapshot.activePrompt != nil {
             return .attention
         }
         return uiState.playbackState == "playing" ? .playing : .idle
@@ -107,17 +118,39 @@ final class MenuBarPanelModel: ObservableObject {
         if uiState.authorizationStatus != "authorized" {
             return .setup
         }
+        if permissionSnapshot.activePrompt != nil {
+            return .attention
+        }
         if uiState.canPlayCatalog == false {
             return .searchOnly
         }
         return uiState.playbackState == "playing" ? .playing : .ready
     }
 
-    func bind(service: any MusicService, onQuit: @escaping () -> Void) {
+    func bind(
+        service: any MusicService,
+        permissionCoordinator: PermissionCoordinator,
+        suppressConsentWindow: Bool = false,
+        onQuit: @escaping () -> Void
+    ) {
         self.service = service
+        self.permissionCoordinator = permissionCoordinator
+        self.suppressConsentWindow = suppressConsentWindow
         self.onQuit = onQuit
         cancellables.removeAll()
         stopPollTimer()
+
+        Task { [weak self] in
+            await permissionCoordinator.setStateObserver(presenterAttached: true) { [weak self] snap in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.permissionSnapshot = snap
+                    if !self.suppressConsentWindow {
+                        ConsentWindowController.shared.sync(with: snap.activePrompt, model: self)
+                    }
+                }
+            }
+        }
 
         NotificationCenter.default.publisher(for: .agentDJDidExecuteTool)
             .receive(on: RunLoop.main)
@@ -136,10 +169,45 @@ final class MenuBarPanelModel: ObservableObject {
         refreshNow()
     }
 
+    func setSharingEnabled(_ enabled: Bool) {
+        guard let permissionCoordinator else { return }
+        Task {
+            await permissionCoordinator.setSharingEnabled(enabled)
+        }
+    }
+
+    func setChangesEnabled(_ enabled: Bool) {
+        guard let permissionCoordinator else { return }
+        Task {
+            await permissionCoordinator.setChangesEnabled(enabled)
+        }
+    }
+
+    func resolveConsent(_ decision: ConsentDecision, for promptID: UUID) {
+        guard let permissionCoordinator else { return }
+        Task {
+            await permissionCoordinator.resolveActivePrompt(id: promptID, decision: decision)
+        }
+    }
+
+    func clearRecentPermissionRequests() {
+        guard let permissionCoordinator else { return }
+        Task {
+            await permissionCoordinator.clearRecentRequests()
+        }
+    }
+
+    func openSettingsWindow(tab: AgentDJSettingsTab = .privacy) {
+        SettingsWindowController.shared.show(tab: tab, model: self)
+    }
+
     func setPanelVisible(_ visible: Bool) {
         isPanelVisible = visible
         updatePollTimerState()
         if visible {
+            if !suppressConsentWindow, let prompt = permissionSnapshot.activePrompt {
+                ConsentWindowController.shared.sync(with: prompt, model: self)
+            }
             if uiState.canPlayCatalog == false {
                 recheckStatus()
             } else {
@@ -646,10 +714,10 @@ struct MenuBarPanelView: View {
 
     @ViewBuilder
     private var authorizedContent: some View {
-        if model.uiState.canPlayCatalog == false && model.uiState.currentTrack == nil {
-            noSubscriptionStateView
-        } else if let track = model.uiState.currentTrack {
-            VStack(spacing: 0) {
+        VStack(spacing: 0) {
+            if model.uiState.canPlayCatalog == false && model.uiState.currentTrack == nil {
+                noSubscriptionStateView
+            } else if let track = model.uiState.currentTrack {
                 if model.uiState.canPlayCatalog == false {
                     noSubscriptionBanner
                         .padding(.horizontal, 14)
@@ -663,10 +731,64 @@ struct MenuBarPanelView: View {
                         .padding(.horizontal, 14)
                     upNextSection
                 }
+            } else {
+                emptyReadyCard
             }
-        } else {
-            emptyReadyCard
+
+            Divider()
+                .padding(.horizontal, 14)
+
+            panelPermissionsSection
         }
+    }
+
+    private var panelPermissionsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            panelPermissionRow(
+                title: "共享资料库和收听记录",
+                subtitle: "允许 AI 读取你的歌单、资料库和最近播放",
+                isOn: Binding(
+                    get: { model.permissionSnapshot.sharingEnabled },
+                    set: { model.setSharingEnabled($0) }
+                )
+            )
+
+            panelPermissionRow(
+                title: "允许修改资料库",
+                subtitle: "新建歌单、添加歌曲和评分；不会删除任何内容",
+                isOn: Binding(
+                    get: { model.permissionSnapshot.changesEnabled },
+                    set: { model.setChangesEnabled($0) }
+                )
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+    }
+
+    private func panelPermissionRow(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>
+    ) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Toggle(title, isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+        }
+        .padding(.vertical, 4)
     }
 
     private var noSubscriptionBanner: some View {
@@ -1175,24 +1297,23 @@ struct MenuBarPanelView: View {
                 .padding(.horizontal, 14)
 
             HStack {
+                Button("设置…") {
+                    model.openSettingsWindow(tab: .privacy)
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+                .keyboardShortcut(",")
+
                 #if DEBUG
                 if model.uiState.authorizationStatus == "authorized" && model.uiState.currentTrack == nil {
-                    Button("试播爵士曲目") {
+                    Button("试播爵士") {
                         model.playDebugDemo()
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .disabled(model.isBusy)
-                } else {
-                    Text("AgentDJ")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
                 }
-                #else
-                Text("AgentDJ")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
                 #endif
 
                 Spacer()

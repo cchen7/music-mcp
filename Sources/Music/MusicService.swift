@@ -225,6 +225,19 @@ public protocol MusicService: Sendable {
     func playerModes(shuffle: Bool?, repeatMode: RepeatModeOption?) async throws -> PlayerStatusSnapshot
     func setTitle(_ title: String, clientName: String?) async throws -> PlayerStatusSnapshot
 
+    // T1: Personal Library & Listening History Read-Only
+    func historyRecent(limit: Int) async throws -> HistoryRecentResponse
+    func historyTop(limit: Int, artistName: String?) async throws -> HistoryTopResponse
+    func librarySearch(text: String, types: [LibrarySearchItemKind], limit: Int) async throws -> LibrarySearchResponse
+    func libraryPlaylists(limit: Int) async throws -> LibraryPlaylistsResponse
+
+    // T2: Additive Personal Library Writes (never delete or rename)
+    func playlistCreate(name: String, description: String?, songIDs: [String]) async throws -> PlaylistWriteResponse
+    func playlistAppend(playlistID: String, songIDs: [String]) async throws -> PlaylistWriteResponse
+    func libraryAdd(itemIDs: [String], kind: LibraryAddItemKind?) async throws -> LibraryAddResponse
+    func songRate(songID: String, rating: SongRatingValue) async throws -> SongRateResponse
+
+    func isAppleMusicAuthorized() async -> Bool
     func uiState() async -> ResidentUIState
     func shutdownPlayback() async
 }
@@ -330,6 +343,42 @@ public struct UnconfiguredMusicService: MusicService {
         throw notAuthError()
     }
 
+    public func historyRecent(limit: Int) async throws -> HistoryRecentResponse {
+        throw notAuthError()
+    }
+
+    public func historyTop(limit: Int, artistName: String?) async throws -> HistoryTopResponse {
+        throw notAuthError()
+    }
+
+    public func librarySearch(text: String, types: [LibrarySearchItemKind], limit: Int) async throws -> LibrarySearchResponse {
+        throw notAuthError()
+    }
+
+    public func libraryPlaylists(limit: Int) async throws -> LibraryPlaylistsResponse {
+        throw notAuthError()
+    }
+
+    public func playlistCreate(name: String, description: String?, songIDs: [String]) async throws -> PlaylistWriteResponse {
+        throw notAuthError()
+    }
+
+    public func playlistAppend(playlistID: String, songIDs: [String]) async throws -> PlaylistWriteResponse {
+        throw notAuthError()
+    }
+
+    public func libraryAdd(itemIDs: [String], kind: LibraryAddItemKind?) async throws -> LibraryAddResponse {
+        throw notAuthError()
+    }
+
+    public func songRate(songID: String, rating: SongRatingValue) async throws -> SongRateResponse {
+        throw notAuthError()
+    }
+
+    public func isAppleMusicAuthorized() async -> Bool {
+        false
+    }
+
     public func uiState() async -> ResidentUIState {
         ResidentUIState(
             authorizationStatus: "notDetermined",
@@ -352,6 +401,11 @@ public struct UnconfiguredMusicService: MusicService {
 
 #if DEBUG
 public actor FakeMusicService: MusicService {
+    private struct PersonalPlaylist {
+        var summary: LibraryPlaylistSummary
+        var tracks: [TrackSummary]
+    }
+
     private let catalogPool: [TrackSummary]
     private let equivalentMap: [String: String]
     private var session: SetSession
@@ -363,13 +417,15 @@ public actor FakeMusicService: MusicService {
     private var sleepEndOfTrack: Bool = false
     private var authorizationStatus: String
     private var hasSubscription: Bool
-    private var librarySharingEnabled: Bool
+    private var personalLibraryItems: [TrackSummary]
+    private var personalPlaylists: [PersonalPlaylist]
+    private var ratingsBySongID: [String: SongRatingValue] = [:]
+    private var nextPlaylistCounter: Int = 2
 
     public init(
         tracks: [TrackSummary]? = nil,
         authorizationStatus: String = "authorized",
         hasSubscription: Bool = true,
-        librarySharingEnabled: Bool = false,
         equivalentMap: [String: String] = ["us-song-001": "fake-song-001"]
     ) {
         let defaultSongs: [TrackSummary] = [
@@ -464,8 +520,41 @@ public actor FakeMusicService: MusicService {
         )
         self.authorizationStatus = authorizationStatus
         self.hasSubscription = hasSubscription
-        self.librarySharingEnabled = librarySharingEnabled
         self.equivalentMap = equivalentMap
+        let playableInitial = (tracks ?? defaultSongs).filter(\.playable)
+        self.personalLibraryItems = playableInitial + [
+            TrackSummary(
+                id: "l.fake-lib-album-001",
+                kind: "album",
+                title: "Kind of Blue",
+                artist: "Miles Davis",
+                album: "Kind of Blue",
+                duration_s: 0,
+                url: "https://music.apple.com/cn/album/kind-of-blue/268443092"
+            ),
+            TrackSummary(
+                id: "r.fake-lib-artist-001",
+                kind: "artist",
+                title: "Miles Davis",
+                artist: "Miles Davis",
+                album: "",
+                duration_s: 0,
+                url: "https://music.apple.com/cn/artist/miles-davis/44984",
+                playable: false
+            )
+        ]
+        self.personalPlaylists = [
+            PersonalPlaylist(
+                summary: LibraryPlaylistSummary(
+                    id: "p.fake-library-001",
+                    title: "周末慢跑爵士",
+                    description: "个人常听收藏",
+                    can_edit: true,
+                    playable: true
+                ),
+                tracks: Array(playableInitial.prefix(2))
+            )
+        ]
     }
 
     public func advanceSimulatedTime(seconds: Int) {
@@ -533,12 +622,18 @@ public actor FakeMusicService: MusicService {
         limitPerSection: Int
     ) async throws -> ArtistDetailsResponse {
         try requireAuthorized()
+        var effectiveName = artistName
+        if let rawID = artistID, rawID.hasPrefix("artist:") && effectiveName == nil {
+            effectiveName = String(rawID.dropFirst("artist:".count))
+        }
         let artist: TrackSummary
-        if let artistID, let match = catalogPool.first(where: { $0.kind == "artist" && $0.id == artistID }) {
+        if let artistID,
+           let match = (catalogPool + personalLibraryItems).first(where: { $0.kind == "artist" && $0.id == artistID })
+        {
             artist = match
-        } else if let artistName,
-                  let match = catalogPool.first(where: {
-                      $0.kind == "artist" && $0.title.lowercased().contains(artistName.lowercased())
+        } else if let effectiveName,
+                  let match = (catalogPool + personalLibraryItems).first(where: {
+                      $0.kind == "artist" && $0.title.lowercased().contains(effectiveName.lowercased())
                   })
         {
             artist = match
@@ -579,7 +674,7 @@ public actor FakeMusicService: MusicService {
 
     public func albumTracks(albumID: String) async throws -> AlbumTracksResponse {
         try requireAuthorized()
-        guard let album = catalogPool.first(where: { $0.kind == "album" && $0.id == albumID }) else {
+        guard let album = (catalogPool + personalLibraryItems).first(where: { $0.kind == "album" && $0.id == albumID }) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Album '\(albumID)' was not found.",
@@ -616,18 +711,25 @@ public actor FakeMusicService: MusicService {
 
     public func playlistTracks(playlistID: String, limit: Int) async throws -> PlaylistTracksResponse {
         try requireAuthorized()
-        if playlistID.hasPrefix("p.") && !librarySharingEnabled {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(playlistID)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing in the AgentDJ panel, or search editorial playlists ('pl.*') via catalog_search."
+        if let personal = personalPlaylists.first(where: { $0.summary.id == playlistID }) {
+            let plTrackSummary = TrackSummary(
+                id: personal.summary.id,
+                kind: "playlist",
+                title: personal.summary.title,
+                artist: "我的歌单",
+                album: "",
+                duration_s: 0,
+                url: nil,
+                playable: personal.summary.playable
             )
+            let slice = Array(personal.tracks.prefix(limit))
+            return PlaylistTracksResponse(playlist: plTrackSummary, track_count: slice.count, tracks: slice)
         }
         guard let playlist = catalogPool.first(where: { $0.kind == "playlist" && $0.id == playlistID }) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Playlist '\(playlistID)' was not found.",
-                hint: "Call catalog_search with types=[\"playlist\"] to find editorial playlists."
+                hint: "Call catalog_search with types=[\"playlist\"] or library_playlists first."
             )
         }
         let tracks = Array(catalogPool.filter { $0.kind == "song" && $0.playable }.prefix(limit))
@@ -716,13 +818,6 @@ public actor FakeMusicService: MusicService {
         clientName: String?
     ) async throws -> CollectionPlayResponse {
         try requireAuthorized()
-        if kind == .playlist && id.hasPrefix("p.") && !librarySharingEnabled {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(id)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing, or play a catalog playlist ('pl.*')."
-            )
-        }
         guard hasSubscription else {
             throw AgentDJToolError(
                 code: .noSubscription,
@@ -730,7 +825,49 @@ public actor FakeMusicService: MusicService {
                 hint: "Catalog search still works; let the user know an Apple Music subscription is required to play."
             )
         }
-        guard let collection = catalogPool.first(where: { $0.kind == kind.rawValue && $0.id == id }) else {
+
+        if kind == .playlist, let personal = personalPlaylists.first(where: { $0.summary.id == id }) {
+            guard !personal.tracks.isEmpty else {
+                throw AgentDJToolError(
+                    code: .notFound,
+                    message: "Playlist '\(personal.summary.title)' has no playable tracks.",
+                    hint: "Append songs with playlist_append or pick another playlist."
+                )
+            }
+            clearFakeEndOfTrackTimer()
+            let entries = personal.tracks.map {
+                SetEntry(
+                    track: $0,
+                    artworkURL: URL(string: "https://example.com/artwork/\($0.id).jpg"),
+                    sourceClient: clientName
+                )
+            }
+            session.replaceQueue(
+                entries: entries,
+                setTitle: setTitle ?? personal.summary.title,
+                clientName: clientName,
+                shuffle: shuffle
+            )
+            shuffleEnabled = session.isShuffleEnabled
+            playbackState = "playing"
+            elapsed = 0
+            let summary = TrackSummary(
+                id: personal.summary.id,
+                kind: "playlist",
+                title: personal.summary.title,
+                artist: "我的歌单",
+                album: "",
+                duration_s: 0,
+                playable: true
+            )
+            return CollectionPlayResponse(
+                status: snapshot(),
+                collection: summary,
+                enqueued_count: session.entries.count
+            )
+        }
+
+        guard let collection = (catalogPool + personalLibraryItems).first(where: { $0.kind == kind.rawValue && $0.id == id }) else {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "\(kind.rawValue.capitalized) '\(id)' was not found.",
@@ -970,6 +1107,216 @@ public actor FakeMusicService: MusicService {
         try requireAuthorized()
         session.updateTitle(title, clientName: clientName)
         return snapshot()
+    }
+
+    public func historyRecent(limit: Int) async throws -> HistoryRecentResponse {
+        try requireAuthorized()
+        let songs = Array(personalLibraryItems.filter { $0.kind == "song" }.prefix(limit))
+        return HistoryRecentResponse(count: songs.count, items: songs)
+    }
+
+    public func historyTop(limit: Int, artistName: String?) async throws -> HistoryTopResponse {
+        try requireAuthorized()
+        let topSongs = Array(personalLibraryItems.filter { $0.kind == "song" }.prefix(limit))
+        let topArtists = Array(personalLibraryItems.filter { $0.kind == "artist" }.prefix(limit))
+        if let artistName, !artistName.isEmpty {
+            let needle = artistName.lowercased()
+            let matched = personalLibraryItems.first { item in
+                (item.kind == "artist" && item.title.lowercased().contains(needle))
+                    || (item.kind == "song" && item.artist.lowercased().contains(needle))
+            }
+            let artistSummary = matched.map { item in
+                item.kind == "artist"
+                    ? item
+                    : TrackSummary(
+                        id: "lib-artist-\(item.artist)",
+                        kind: "artist",
+                        title: item.artist,
+                        artist: item.artist,
+                        album: "",
+                        duration_s: 0,
+                        playable: false
+                    )
+            }
+            return HistoryTopResponse(
+                top_songs: topSongs,
+                top_artists: topArtists,
+                queried_artist: artistName,
+                artist_in_library: artistSummary != nil,
+                matched_library_artist: artistSummary
+            )
+        }
+        return HistoryTopResponse(top_songs: topSongs, top_artists: topArtists)
+    }
+
+    public func librarySearch(
+        text: String,
+        types: [LibrarySearchItemKind],
+        limit: Int
+    ) async throws -> LibrarySearchResponse {
+        try requireAuthorized()
+        let needle = text.lowercased()
+        let allowedKinds = Set(types.map(\.rawValue))
+        var matches: [TrackSummary] = []
+
+        for item in personalLibraryItems where allowedKinds.contains(item.kind) {
+            if item.title.lowercased().contains(needle)
+                || item.artist.lowercased().contains(needle)
+                || item.album.lowercased().contains(needle)
+            {
+                matches.append(item)
+            }
+        }
+        if allowedKinds.contains("playlist") {
+            for pl in personalPlaylists where pl.summary.title.lowercased().contains(needle) {
+                matches.append(
+                    TrackSummary(
+                        id: pl.summary.id,
+                        kind: "playlist",
+                        title: pl.summary.title,
+                        artist: "我的歌单",
+                        album: "",
+                        duration_s: 0,
+                        playable: pl.summary.playable
+                    )
+                )
+            }
+        }
+        let capped = Array(matches.prefix(limit * max(1, types.count)))
+        return LibrarySearchResponse(query: text, count: capped.count, items: capped)
+    }
+
+    public func libraryPlaylists(limit: Int) async throws -> LibraryPlaylistsResponse {
+        try requireAuthorized()
+        let list = Array(personalPlaylists.map(\.summary).prefix(limit))
+        return LibraryPlaylistsResponse(count: list.count, playlists: list)
+    }
+
+    public func playlistCreate(
+        name: String,
+        description: String?,
+        songIDs: [String]
+    ) async throws -> PlaylistWriteResponse {
+        try requireAuthorized()
+        let resolvedSongs = try resolvePersonalOrCatalogSongs(songIDs)
+        let newID = String(format: "p.fake-library-%03d", nextPlaylistCounter)
+        nextPlaylistCounter += 1
+        let summary = LibraryPlaylistSummary(
+            id: newID,
+            title: name,
+            description: description ?? "",
+            can_edit: true,
+            playable: true
+        )
+        personalPlaylists.insert(PersonalPlaylist(summary: summary, tracks: resolvedSongs), at: 0)
+        return PlaylistWriteResponse(
+            playlist_id: newID,
+            name: name,
+            description: description,
+            added_track_count: resolvedSongs.count
+        )
+    }
+
+    public func playlistAppend(
+        playlistID: String,
+        songIDs: [String]
+    ) async throws -> PlaylistWriteResponse {
+        try requireAuthorized()
+        guard !playlistID.hasPrefix("pl.") else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "Cannot append songs to an Apple Music editorial playlist ('\(playlistID)').",
+                hint: "Pass a personal library playlist ID ('p.*') from library_playlists or playlist_create."
+            )
+        }
+        guard let idx = personalPlaylists.firstIndex(where: { $0.summary.id == playlistID }) else {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "Personal library playlist '\(playlistID)' was not found.",
+                hint: "Call library_playlists to inspect editable personal playlists, or create one with playlist_create."
+            )
+        }
+        let resolvedSongs = try resolvePersonalOrCatalogSongs(songIDs)
+        personalPlaylists[idx].tracks.append(contentsOf: resolvedSongs)
+        return PlaylistWriteResponse(
+            playlist_id: playlistID,
+            name: personalPlaylists[idx].summary.title,
+            description: personalPlaylists[idx].summary.description.isEmpty ? nil : personalPlaylists[idx].summary.description,
+            added_track_count: resolvedSongs.count
+        )
+    }
+
+    public func libraryAdd(
+        itemIDs: [String],
+        kind: LibraryAddItemKind?
+    ) async throws -> LibraryAddResponse {
+        try requireAuthorized()
+        for id in itemIDs {
+            let mapped = equivalentMap[id] ?? id
+            guard let item = catalogPool.first(where: { $0.id == mapped }) else {
+                throw AgentDJToolError(
+                    code: .notFound,
+                    message: "Catalog item '\(id)' was not found.",
+                    hint: "Call catalog_search first to obtain valid catalog IDs."
+                )
+            }
+            if let kind, item.kind != kind.rawValue {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Item '\(id)' has kind '\(item.kind)', which does not match requested kind '\(kind.rawValue)'.",
+                    hint: "Omit kind or pass matching item_ids."
+                )
+            }
+            if !personalLibraryItems.contains(where: { $0.id == item.id }) {
+                personalLibraryItems.insert(item, at: 0)
+            }
+        }
+        return LibraryAddResponse(added_count: itemIDs.count, item_ids: itemIDs)
+    }
+
+    public func songRate(
+        songID: String,
+        rating: SongRatingValue
+    ) async throws -> SongRateResponse {
+        try requireAuthorized()
+        let mapped = equivalentMap[songID] ?? songID
+        let exists = catalogPool.contains(where: { $0.kind == "song" && $0.id == mapped })
+            || personalLibraryItems.contains(where: { $0.kind == "song" && $0.id == mapped })
+        guard exists else {
+            throw AgentDJToolError(
+                code: .notFound,
+                message: "Song '\(songID)' was not found.",
+                hint: "Call catalog_search or library_search first to get a valid song_id."
+            )
+        }
+        ratingsBySongID[mapped] = rating
+        return SongRateResponse(song_id: mapped, rating: rating.rawValue)
+    }
+
+    public func rating(forSongID songID: String) -> SongRatingValue? {
+        ratingsBySongID[songID]
+    }
+
+    public func isAppleMusicAuthorized() async -> Bool {
+        authorizationStatus == "authorized"
+    }
+
+    private func resolvePersonalOrCatalogSongs(_ songIDs: [String]) throws -> [TrackSummary] {
+        var resolved: [TrackSummary] = []
+        for rawID in songIDs {
+            let mapped = equivalentMap[rawID] ?? rawID
+            guard let item = catalogPool.first(where: { $0.kind == "song" && $0.id == mapped })
+                ?? personalLibraryItems.first(where: { $0.kind == "song" && $0.id == mapped })
+            else {
+                throw AgentDJToolError(
+                    code: .notFound,
+                    message: "Song '\(rawID)' was not found.",
+                    hint: "Call catalog_search first to look up valid song IDs."
+                )
+            }
+            resolved.append(item)
+        }
+        return resolved
     }
 
     public func shutdownPlayback() async {

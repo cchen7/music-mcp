@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -85,10 +86,10 @@ def main() -> int:
         proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
         proc.stdin.flush()
 
-        # 2. tools/list -> must NOT launch resident instance (F-ARCH-03) and must expose all 15 T0 tools
+        # 2. tools/list -> must NOT launch resident instance (F-ARCH-03) and must expose all 23 tools
         tools_res = rpc(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = {t["name"]: t for t in tools_res["result"]["tools"]}
-        expected_t0_tools = {
+        expected_all_tools = {
             "catalog_search",
             "artist_details",
             "album_tracks",
@@ -104,11 +105,24 @@ def main() -> int:
             "sleep_timer",
             "player_modes",
             "set_title",
+            "history_recent",
+            "history_top",
+            "library_search",
+            "library_playlists",
+            "playlist_create",
+            "playlist_append",
+            "library_add",
+            "song_rate",
         }
-        assert set(tools.keys()) == expected_t0_tools, tools.keys()
+        assert set(tools.keys()) == expected_all_tools, tools.keys()
+        assert len(tools) == 23
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
+        assert tools["history_recent"]["annotations"]["readOnlyHint"] is True
+        assert tools["library_playlists"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_play"]["annotations"]["readOnlyHint"] is False
+        assert tools["playlist_create"]["annotations"]["readOnlyHint"] is False
+        assert tools["playlist_create"]["annotations"]["destructiveHint"] is False
         assert tools["queue_edit"]["annotations"]["destructiveHint"] is False
         assert tools["sleep_timer"]["annotations"]["destructiveHint"] is False
         assert not state_file.exists(), "F-ARCH-03 violated: resident started during tools/list"
@@ -237,6 +251,118 @@ def main() -> int:
             assert status_payload["state"] == "playing", status_payload
             assert status_payload["set_title"] == "轻松爵士", status_payload
             assert status_payload["queue_position"] == 1 and status_payload["queue_count"] == 2, status_payload
+
+            # 7b. Verify interactive T1/T2 consent + 30s decline dedup + allow continuation over live IPC (A6 & A7)
+            # Note: In headless fallback mode (presenterAttached=false), initial T1 returns SHARING_OFF immediately;
+            # in GUI app mode (presenterAttached=true), it creates activePrompt waiting for user decision.
+            def resolve_when_prompted(decision: str) -> bool:
+                for _ in range(30):
+                    time.sleep(0.05)
+                    st = send_ipc(sock_path, {"token": state["token"], "kind": "get_permission_state"})
+                    snap = st.get("permissionSnapshot") or {}
+                    if snap.get("activePrompt") is not None:
+                        send_ipc(
+                            sock_path,
+                            {
+                                "token": state["token"],
+                                "kind": "resolve_active_consent",
+                                "consentDecision": decision,
+                            },
+                        )
+                        return True
+                return False
+
+            decliner = threading.Thread(target=resolve_when_prompted, args=("decline",), daemon=True)
+            decliner.start()
+            blocked_t1 = rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 12,
+                    "method": "tools/call",
+                    "params": {"name": "history_recent", "arguments": {"limit": 2}},
+                },
+            )
+            decliner.join(timeout=2.0)
+            assert blocked_t1["result"].get("isError") is True, blocked_t1
+            assert "SHARING_OFF" in blocked_t1["result"]["content"][0]["text"], blocked_t1
+
+            # Immediate retry within 30s must return SHARING_OFF immediately without prompting!
+            retry_t0 = time.monotonic()
+            retry_t1 = rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "tools/call",
+                    "params": {"name": "history_recent", "arguments": {"limit": 2}},
+                },
+            )
+            assert (time.monotonic() - retry_t0) < 1.0, "30s dedup retry should not block"
+            assert "SHARING_OFF" in retry_t1["result"]["content"][0]["text"], retry_t1
+
+            # Enable T1 sharing + T2 changes (via allow consent on T2 or explicit toggle) and verify execution
+            send_ipc(
+                sock_path,
+                {
+                    "token": state["token"],
+                    "kind": "set_permission_state",
+                    "sharingEnabled": True,
+                },
+            )
+            allowed_t1 = rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 14,
+                    "method": "tools/call",
+                    "params": {"name": "history_recent", "arguments": {"limit": 2}},
+                },
+            )
+            assert allowed_t1["result"].get("isError") is False, allowed_t1
+            recent_payload = json.loads(allowed_t1["result"]["content"][0]["text"])
+            assert recent_payload["count"] >= 1, recent_payload
+
+            allower = threading.Thread(target=resolve_when_prompted, args=("allow",), daemon=True)
+            allower.start()
+            created_pl = rpc(
+                proc2,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 15,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "playlist_create",
+                        "arguments": {"name": "端到端测试歌单", "song_ids": song_ids},
+                    },
+                },
+            )
+            allower.join(timeout=2.0)
+            if created_pl["result"].get("isError") is True:
+                # Headless fallback (if NSWorkspace unavailable): enable T2 explicitly and re-run
+                send_ipc(
+                    sock_path,
+                    {
+                        "token": state["token"],
+                        "kind": "set_permission_state",
+                        "changesEnabled": True,
+                    },
+                )
+                created_pl = rpc(
+                    proc2,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 16,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "playlist_create",
+                            "arguments": {"name": "端到端测试歌单", "song_ids": song_ids},
+                        },
+                    },
+                )
+            assert created_pl["result"].get("isError") is False, created_pl
+            pl_payload = json.loads(created_pl["result"]["content"][0]["text"])
+            assert pl_payload["playlist_id"].startswith("p."), pl_payload
         finally:
             if proc2.stdin:
                 proc2.stdin.close()

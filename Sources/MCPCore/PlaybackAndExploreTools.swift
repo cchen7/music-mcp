@@ -201,13 +201,13 @@ extension ToolCatalog {
         name: "collection_play",
         title: "Collection Play",
         description:
-            "Play an entire Apple Music catalog album, playlist, or radio station by id and kind ('album', 'playlist', or 'station'). Optionally toggle shuffle and attach a set_title (up to 40 characters). Requires Apple Music authorization and an active subscription.",
+            "Play an entire Apple Music album, playlist ('pl.*' catalog or 'p.*' personal library with T1 sharing), or radio station ('ra.*') by id and kind ('album', 'playlist', or 'station'). Optionally toggle shuffle and attach a set_title (up to 40 characters). Requires Apple Music authorization and an active subscription.",
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([
                 "id": .object([
                     "type": .string("string"),
-                    "description": .string("Catalog ID of the album, playlist ('pl.*'), or station ('ra.*').")
+                    "description": .string("ID of the album (catalog ID or 'l.*' library ID), playlist ('pl.*' or 'p.*'), or station ('ra.*').")
                 ]),
                 "kind": .object([
                     "type": .string("string"),

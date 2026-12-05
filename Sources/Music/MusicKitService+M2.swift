@@ -48,10 +48,28 @@ extension MusicKitMusicService {
         _ = try requireAuthorizedStatus()
         let clampedLimit = min(max(1, limitPerSection), ToolCatalog.maxSearchLimitPerType)
 
+        var effectiveID = artistID
+        var effectiveName = artistName
+        if let rawID = artistID {
+            if rawID.hasPrefix("artist:") {
+                let extracted = String(rawID.dropFirst("artist:".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                effectiveID = nil
+                if effectiveName == nil && !extracted.isEmpty {
+                    effectiveName = extracted
+                }
+            } else if rawID.hasPrefix("r.") {
+                let resolvedRef = try await resolveLibraryArtistReference(artistID: rawID)
+                effectiveID = resolvedRef.catalogID
+                if effectiveName == nil {
+                    effectiveName = resolvedRef.fallbackName
+                }
+            }
+        }
+
         do {
             let resolved = try await Self.fetchHydratedArtist(
-                artistID: artistID,
-                artistName: artistName,
+                artistID: effectiveID,
+                artistName: effectiveName,
                 include: include,
                 limit: clampedLimit
             )
@@ -73,7 +91,12 @@ extension MusicKitMusicService {
     public func albumTracks(albumID: String) async throws -> AlbumTracksResponse {
         _ = try requireAuthorizedStatus()
         do {
-            let resolved = try await Self.fetchHydratedAlbumTracks(albumID: albumID)
+            let resolved: (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if albumID.hasPrefix("l.") {
+                resolved = try await fetchPersonalAlbumForPlayback(albumID: albumID)
+            } else {
+                resolved = try await Self.fetchHydratedAlbumTracks(albumID: albumID)
+            }
             for (songID, summary, artURL, artObj) in resolved.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
@@ -121,14 +144,10 @@ extension MusicKitMusicService {
 
     public func playlistTracks(playlistID: String, limit: Int) async throws -> PlaylistTracksResponse {
         _ = try requireAuthorizedStatus()
-        if playlistID.hasPrefix("p.") {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(playlistID)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing in the AgentDJ panel, or query a catalog playlist ('pl.*') instead."
-            )
-        }
         let clampedLimit = min(max(1, limit), 100)
+        if playlistID.hasPrefix("p.") {
+            return try await fetchPersonalPlaylistTracks(playlistID: playlistID, limit: clampedLimit)
+        }
         do {
             let resolved = try await Self.fetchHydratedPlaylistTracks(playlistID: playlistID, limit: clampedLimit)
             for (songID, summary, artURL, artObj) in resolved.cachedSongs {
@@ -154,13 +173,6 @@ extension MusicKitMusicService {
         clientName: String?
     ) async throws -> CollectionPlayResponse {
         let auth = try requireAuthorizedStatus()
-        if kind == .playlist && id.hasPrefix("p.") {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(id)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing, or play an Apple Music catalog playlist ('pl.*')."
-            )
-        }
         try await requireActiveSubscription()
         clearEndOfTrackSleepTimerIfNeeded()
 
@@ -169,11 +181,16 @@ extension MusicKitMusicService {
 
         switch kind {
         case .album:
-            let albumData = try await Self.fetchHydratedAlbumTracks(albumID: id)
+            let albumData: (response: AlbumTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if id.hasPrefix("l.") {
+                albumData = try await fetchPersonalAlbumForPlayback(albumID: id)
+            } else {
+                albumData = try await Self.fetchHydratedAlbumTracks(albumID: id)
+            }
             for (songID, summary, artURL, artObj) in albumData.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
-            let playableSongs = albumData.cachedSongs.filter { $0.1.playable }
+            let playableSongs = albumData.cachedSongs.filter { $0.1.playable && Self.isValidCatalogStoreSongID($0.0) }
             guard !playableSongs.isEmpty else {
                 throw AgentDJToolError(
                     code: .notInRegion,
@@ -213,16 +230,21 @@ extension MusicKitMusicService {
             )
 
         case .playlist:
-            let plData = try await Self.fetchHydratedPlaylistTracks(playlistID: id, limit: 100)
+            let plData: (response: PlaylistTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if id.hasPrefix("p.") {
+                plData = try await fetchPersonalPlaylistForPlayback(playlistID: id, limit: 100)
+            } else {
+                plData = try await Self.fetchHydratedPlaylistTracks(playlistID: id, limit: 100)
+            }
             for (songID, summary, artURL, artObj) in plData.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
-            let playableSongs = plData.cachedSongs.filter { $0.1.playable }
+            let playableSongs = plData.cachedSongs.filter { $0.1.playable && Self.isValidCatalogStoreSongID($0.0) }
             guard !playableSongs.isEmpty else {
                 throw AgentDJToolError(
                     code: .notInRegion,
-                    message: "Playlist '\(plData.response.playlist.title)' has no playable tracks in the current region.",
-                    hint: "Try another playlist from catalog_search."
+                    message: "Playlist '\(plData.response.playlist.title)' has no playable catalog tracks in the current region.",
+                    hint: "Try another playlist from catalog_search or library_playlists."
                 )
             }
             let rawEntries = playableSongs.map {
