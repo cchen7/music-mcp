@@ -9,15 +9,26 @@ private final class ResidentController: @unchecked Sendable {
     static let shared = ResidentController()
     private var server: InternalChannelServer?
     private(set) var activeService: (any MusicService)?
-    private var isFakeMode = false
+    private(set) var permissionCoordinator: PermissionCoordinator?
+    private(set) var isFakeMode = false
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
     private var terminationObserver: NSObjectProtocol?
     private let shutdownLock = NSLock()
     private var didStop = false
 
-    func startIfNeeded(directoryURL: URL, useFakeMusic: Bool) throws {
+    func startIfNeeded(
+        directoryURL: URL,
+        useFakeMusic: Bool,
+        isHeadless: Bool = false
+    ) throws {
         guard server == nil else { return }
+
+        try FileManager.default.createDirectory(
+            at: directoryURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
 
         let notifyPanel: @Sendable () -> Void = {
             DispatchQueue.main.async {
@@ -26,6 +37,7 @@ private final class ResidentController: @unchecked Sendable {
         }
 
         let musicService: any MusicService
+        let interactiveHeadlessConsent: Bool
         #if DEBUG
         let flagURL = directoryURL.appendingPathComponent("fake-music.flag")
         let hadFlag = FileManager.default.fileExists(atPath: flagURL.path)
@@ -39,14 +51,30 @@ private final class ResidentController: @unchecked Sendable {
         } else {
             musicService = MusicKitMusicService(onAsyncStateChange: notifyPanel)
         }
+        interactiveHeadlessConsent = ProcessInfo.processInfo.environment["AGENTDJ_TEST_INTERACTIVE_CONSENT"] == "1"
+        let customTimeout = ProcessInfo.processInfo.environment["AGENTDJ_TEST_CONSENT_TIMEOUT_S"]
+            .flatMap(Double.init) ?? 60.0
+        let customCooldown = ProcessInfo.processInfo.environment["AGENTDJ_TEST_DECLINE_COOLDOWN_S"]
+            .flatMap(Double.init) ?? 30.0
         #else
         self.isFakeMode = false
         musicService = MusicKitMusicService(onAsyncStateChange: notifyPanel)
+        interactiveHeadlessConsent = false
+        let customTimeout = 60.0
+        let customCooldown = 30.0
         #endif
+
+        let coordinator = PermissionCoordinator(
+            storageFileURL: InternalChannelPaths.privacyStateFileURL(in: directoryURL),
+            consentTimeoutSeconds: customTimeout,
+            declineCooldownSeconds: customCooldown,
+            presenterAttached: !isHeadless || interactiveHeadlessConsent
+        )
 
         let channelServer = try InternalChannelServer(
             directoryURL: directoryURL,
             service: musicService,
+            permissionCoordinator: coordinator,
             onShutdownRequested: { [weak self] in
                 self?.stopAndExitProcess()
             },
@@ -55,6 +83,7 @@ private final class ResidentController: @unchecked Sendable {
         try channelServer.start()
         self.server = channelServer
         self.activeService = musicService
+        self.permissionCoordinator = coordinator
         installLifecycleHandlers(service: musicService)
     }
 
@@ -166,7 +195,11 @@ enum AgentDJEntrypoint {
 
         if rawArgs.contains("--resident-headless") {
             do {
-                try ResidentController.shared.startIfNeeded(directoryURL: ipcDir, useFakeMusic: useFakeMusic)
+                try ResidentController.shared.startIfNeeded(
+                    directoryURL: ipcDir,
+                    useFakeMusic: useFakeMusic,
+                    isHeadless: true
+                )
                 dispatchMain()
             } catch {
                 FileHandle.standardError.write(Data("Resident headless startup failed: \(error)\n".utf8))
@@ -185,9 +218,16 @@ enum AgentDJEntrypoint {
 
         do {
             try ResidentController.shared.startIfNeeded(directoryURL: ipcDir, useFakeMusic: useFakeMusic)
-            if let service = ResidentController.shared.activeService {
+            if let service = ResidentController.shared.activeService,
+               let coordinator = ResidentController.shared.permissionCoordinator
+            {
+                let suppressPopup = ResidentController.shared.isFakeMode
                 MainActor.assumeIsolated {
-                    MenuBarPanelModel.shared.bind(service: service) {
+                    MenuBarPanelModel.shared.bind(
+                        service: service,
+                        permissionCoordinator: coordinator,
+                        suppressConsentWindow: suppressPopup
+                    ) {
                         ResidentController.shared.stop()
                         NSApplication.shared.terminate(nil)
                     }

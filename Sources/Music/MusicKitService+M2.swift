@@ -121,14 +121,10 @@ extension MusicKitMusicService {
 
     public func playlistTracks(playlistID: String, limit: Int) async throws -> PlaylistTracksResponse {
         _ = try requireAuthorizedStatus()
-        if playlistID.hasPrefix("p.") {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(playlistID)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing in the AgentDJ panel, or query a catalog playlist ('pl.*') instead."
-            )
-        }
         let clampedLimit = min(max(1, limit), 100)
+        if playlistID.hasPrefix("p.") {
+            return try await fetchPersonalPlaylistTracks(playlistID: playlistID, limit: clampedLimit)
+        }
         do {
             let resolved = try await Self.fetchHydratedPlaylistTracks(playlistID: playlistID, limit: clampedLimit)
             for (songID, summary, artURL, artObj) in resolved.cachedSongs {
@@ -154,13 +150,6 @@ extension MusicKitMusicService {
         clientName: String?
     ) async throws -> CollectionPlayResponse {
         let auth = try requireAuthorizedStatus()
-        if kind == .playlist && id.hasPrefix("p.") {
-            throw AgentDJToolError(
-                code: .sharingOff,
-                message: "Personal library playlist '\(id)' requires '共享资料库和收听记录' (T1) to be enabled.",
-                hint: "Ask the user to enable library sharing, or play an Apple Music catalog playlist ('pl.*')."
-            )
-        }
         try await requireActiveSubscription()
         clearEndOfTrackSleepTimerIfNeeded()
 
@@ -213,16 +202,21 @@ extension MusicKitMusicService {
             )
 
         case .playlist:
-            let plData = try await Self.fetchHydratedPlaylistTracks(playlistID: id, limit: 100)
+            let plData: (response: PlaylistTracksResponse, cachedSongs: [(String, TrackSummary, URL?, Artwork?)])
+            if id.hasPrefix("p.") {
+                plData = try await fetchPersonalPlaylistForPlayback(playlistID: id, limit: 100)
+            } else {
+                plData = try await Self.fetchHydratedPlaylistTracks(playlistID: id, limit: 100)
+            }
             for (songID, summary, artURL, artObj) in plData.cachedSongs {
                 cacheSong(id: songID, summary: summary, artworkURL: artURL, musicArtwork: artObj)
             }
-            let playableSongs = plData.cachedSongs.filter { $0.1.playable }
+            let playableSongs = plData.cachedSongs.filter { $0.1.playable && Self.isValidCatalogStoreSongID($0.0) }
             guard !playableSongs.isEmpty else {
                 throw AgentDJToolError(
                     code: .notInRegion,
-                    message: "Playlist '\(plData.response.playlist.title)' has no playable tracks in the current region.",
-                    hint: "Try another playlist from catalog_search."
+                    message: "Playlist '\(plData.response.playlist.title)' has no playable catalog tracks in the current region.",
+                    hint: "Try another playlist from catalog_search or library_playlists."
                 )
             }
             let rawEntries = playableSongs.map {

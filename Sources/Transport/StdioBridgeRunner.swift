@@ -52,9 +52,40 @@ public actor ClientHandshakeRecorder {
 }
 
 public enum ToolDispatcher {
+    private static func enforcePermissionIfNeeded(
+        tier: PermissionTier,
+        toolName: String,
+        itemCount: Int? = nil,
+        service: any MusicService,
+        permissionCoordinator: PermissionCoordinator?,
+        clientInfo: Client.Info?
+    ) async throws {
+        guard tier != .t0 else { return }
+        // Check base Apple Music TCC authorization first so we never pop S6 before S0/S1 setup.
+        guard await service.isAppleMusicAuthorized() else {
+            throw AgentDJToolError(
+                code: .notAuthorized,
+                message: "Apple Music authorization has not been completed yet.",
+                hint: "Open AgentDJ in the macOS menu bar and complete '设置 Apple Music'."
+            )
+        }
+        let intent = PermissionCoordinator.sanitizedIntent(toolName: toolName, itemCount: itemCount)
+        if let permissionCoordinator {
+            try await permissionCoordinator.authorize(
+                tier: tier,
+                toolName: toolName,
+                rawClientName: clientInfo?.name,
+                sanitizedIntent: intent
+            )
+        } else {
+            throw PermissionCoordinator.makeTierDisabledError(tier: tier)
+        }
+    }
+
     public static func execute(
         params: CallTool.Parameters,
         service: any MusicService,
+        permissionCoordinator: PermissionCoordinator? = nil,
         clientInfo: Client.Info? = nil
     ) async -> CallTool.Result {
         do {
@@ -96,6 +127,15 @@ public enum ToolDispatcher {
 
             case ToolCatalog.playlistTracks.name:
                 let parsed = try M2ToolArgumentParsers.parsePlaylistTracks(params.arguments)
+                if parsed.playlistID.hasPrefix("p.") {
+                    try await enforcePermissionIfNeeded(
+                        tier: .t1,
+                        toolName: params.name,
+                        service: service,
+                        permissionCoordinator: permissionCoordinator,
+                        clientInfo: clientInfo
+                    )
+                }
                 let response = try await service.playlistTracks(
                     playlistID: parsed.playlistID,
                     limit: parsed.limit
@@ -114,6 +154,15 @@ public enum ToolDispatcher {
 
             case ToolCatalog.collectionPlay.name:
                 let parsed = try M2ToolArgumentParsers.parseCollectionPlay(params.arguments)
+                if parsed.kind == .playlist && parsed.id.hasPrefix("p.") {
+                    try await enforcePermissionIfNeeded(
+                        tier: .t1,
+                        toolName: params.name,
+                        service: service,
+                        permissionCoordinator: permissionCoordinator,
+                        clientInfo: clientInfo
+                    )
+                }
                 let response = try await service.collectionPlay(
                     id: parsed.id,
                     kind: parsed.kind,
@@ -180,6 +229,125 @@ public enum ToolDispatcher {
                 let title = try M2ToolArgumentParsers.parseSetTitle(params.arguments)
                 let snapshot = try await service.setTitle(title, clientName: displayClient)
                 return try encodeSuccess(snapshot)
+
+            case ToolCatalog.historyRecent.name:
+                let limit = try M2ToolArgumentParsers.parseHistoryRecent(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t1,
+                    toolName: params.name,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.historyRecent(limit: limit)
+                return try encodeSuccess(response)
+
+            case ToolCatalog.historyTop.name:
+                let parsed = try M2ToolArgumentParsers.parseHistoryTop(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t1,
+                    toolName: params.name,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.historyTop(
+                    limit: parsed.limit,
+                    artistName: parsed.artistName
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.librarySearch.name:
+                let parsed = try M2ToolArgumentParsers.parseLibrarySearch(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t1,
+                    toolName: params.name,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.librarySearch(
+                    text: parsed.text,
+                    types: parsed.types,
+                    limit: parsed.limit
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.libraryPlaylists.name:
+                let limit = try M2ToolArgumentParsers.parseLibraryPlaylists(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t1,
+                    toolName: params.name,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.libraryPlaylists(limit: limit)
+                return try encodeSuccess(response)
+
+            case ToolCatalog.playlistCreate.name:
+                let parsed = try M2ToolArgumentParsers.parsePlaylistCreate(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t2,
+                    toolName: params.name,
+                    itemCount: parsed.songIDs.count,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.playlistCreate(
+                    name: parsed.name,
+                    description: parsed.description,
+                    songIDs: parsed.songIDs
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.playlistAppend.name:
+                let parsed = try M2ToolArgumentParsers.parsePlaylistAppend(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t2,
+                    toolName: params.name,
+                    itemCount: parsed.songIDs.count,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.playlistAppend(
+                    playlistID: parsed.playlistID,
+                    songIDs: parsed.songIDs
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.libraryAdd.name:
+                let parsed = try M2ToolArgumentParsers.parseLibraryAdd(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t2,
+                    toolName: params.name,
+                    itemCount: parsed.itemIDs.count,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.libraryAdd(
+                    itemIDs: parsed.itemIDs,
+                    kind: parsed.kind
+                )
+                return try encodeSuccess(response)
+
+            case ToolCatalog.songRate.name:
+                let parsed = try M2ToolArgumentParsers.parseSongRate(params.arguments)
+                try await enforcePermissionIfNeeded(
+                    tier: .t2,
+                    toolName: params.name,
+                    service: service,
+                    permissionCoordinator: permissionCoordinator,
+                    clientInfo: clientInfo
+                )
+                let response = try await service.songRate(
+                    songID: parsed.songID,
+                    rating: parsed.rating
+                )
+                return try encodeSuccess(response)
 
             default:
                 return AgentDJToolError(

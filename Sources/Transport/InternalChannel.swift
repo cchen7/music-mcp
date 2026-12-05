@@ -70,6 +70,9 @@ public enum IPCRequestKind: String, Codable, Sendable {
     case callTool = "call_tool"
     case recentHandshakes = "recent_handshakes"
     case playDemo = "play_demo"
+    case getPermissionState = "get_permission_state"
+    case setPermissionState = "set_permission_state"
+    case resolveActiveConsent = "resolve_active_consent"
     case shutdown
 }
 
@@ -80,6 +83,9 @@ public struct IPCRequest: Codable, Sendable {
     public let clientVersion: String?
     public let toolName: String?
     public let arguments: [String: Value]?
+    public let sharingEnabled: Bool?
+    public let changesEnabled: Bool?
+    public let consentDecision: String?
 
     public init(
         token: String,
@@ -87,7 +93,10 @@ public struct IPCRequest: Codable, Sendable {
         clientName: String? = nil,
         clientVersion: String? = nil,
         toolName: String? = nil,
-        arguments: [String: Value]? = nil
+        arguments: [String: Value]? = nil,
+        sharingEnabled: Bool? = nil,
+        changesEnabled: Bool? = nil,
+        consentDecision: String? = nil
     ) {
         self.token = token
         self.kind = kind
@@ -95,6 +104,9 @@ public struct IPCRequest: Codable, Sendable {
         self.clientVersion = clientVersion
         self.toolName = toolName
         self.arguments = arguments
+        self.sharingEnabled = sharingEnabled
+        self.changesEnabled = changesEnabled
+        self.consentDecision = consentDecision
     }
 }
 
@@ -104,6 +116,7 @@ public struct IPCResponse: Codable, Sendable {
     public let errorMessage: String?
     public let toolResult: CallTool.Result?
     public let handshakes: [HandshakeRecord]?
+    public let permissionSnapshot: PermissionSnapshot?
     public let residentPID: Int32?
 
     public init(
@@ -112,6 +125,7 @@ public struct IPCResponse: Codable, Sendable {
         errorMessage: String? = nil,
         toolResult: CallTool.Result? = nil,
         handshakes: [HandshakeRecord]? = nil,
+        permissionSnapshot: PermissionSnapshot? = nil,
         residentPID: Int32? = nil
     ) {
         self.ok = ok
@@ -119,6 +133,7 @@ public struct IPCResponse: Codable, Sendable {
         self.errorMessage = errorMessage
         self.toolResult = toolResult
         self.handshakes = handshakes
+        self.permissionSnapshot = permissionSnapshot
         self.residentPID = residentPID
     }
 }
@@ -134,6 +149,10 @@ public enum InternalChannelPaths {
 
     public static func stateFileURL(in directory: URL) -> URL {
         directory.appendingPathComponent("state.json", isDirectory: false)
+    }
+
+    public static func privacyStateFileURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("privacy.json", isDirectory: false)
     }
 }
 
@@ -184,6 +203,7 @@ public final class InternalChannelServer: @unchecked Sendable {
     public let stateFileURL: URL
 
     private let service: any MusicService
+    public let permissionCoordinator: PermissionCoordinator?
     private let token: String
     private let onShutdownRequested: (@Sendable () -> Void)?
     private let onToolExecuted: (@Sendable () -> Void)?
@@ -196,6 +216,7 @@ public final class InternalChannelServer: @unchecked Sendable {
     public init(
         directoryURL: URL = InternalChannelPaths.defaultDirectory(),
         service: any MusicService,
+        permissionCoordinator: PermissionCoordinator? = nil,
         onShutdownRequested: (@Sendable () -> Void)? = nil,
         onToolExecuted: (@Sendable () -> Void)? = nil
     ) throws {
@@ -203,6 +224,7 @@ public final class InternalChannelServer: @unchecked Sendable {
         self.socketURL = InternalChannelPaths.socketURL(in: directoryURL)
         self.stateFileURL = InternalChannelPaths.stateFileURL(in: directoryURL)
         self.service = service
+        self.permissionCoordinator = permissionCoordinator
         self.token = try ConstantTime.generateToken256Hex()
         self.onShutdownRequested = onShutdownRequested
         self.onToolExecuted = onToolExecuted
@@ -374,10 +396,46 @@ public final class InternalChannelServer: @unchecked Sendable {
             let result = await ToolDispatcher.execute(
                 params: CallTool.Parameters(name: toolName, arguments: request.arguments),
                 service: service,
+                permissionCoordinator: permissionCoordinator,
                 clientInfo: Client.Info(name: clientName, version: clientVersion)
             )
             sendResponse(IPCResponse(ok: true, toolResult: result, residentPID: getpid()), fd: fd)
             onToolExecuted?()
+
+        case .getPermissionState:
+            #if DEBUG
+            let snap = await permissionCoordinator?.snapshot()
+            sendResponse(IPCResponse(ok: true, permissionSnapshot: snap, residentPID: getpid()), fd: fd)
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
+
+        case .setPermissionState:
+            #if DEBUG
+            if let sharing = request.sharingEnabled {
+                await permissionCoordinator?.setSharingEnabled(sharing)
+            }
+            if let changes = request.changesEnabled {
+                await permissionCoordinator?.setChangesEnabled(changes)
+            }
+            let snap = await permissionCoordinator?.snapshot()
+            sendResponse(IPCResponse(ok: true, permissionSnapshot: snap, residentPID: getpid()), fd: fd)
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
+
+        case .resolveActiveConsent:
+            #if DEBUG
+            if let rawDec = request.consentDecision,
+               let dec = ConsentDecision(rawValue: rawDec)
+            {
+                await permissionCoordinator?.resolveActivePrompt(decision: dec)
+            }
+            let snap = await permissionCoordinator?.snapshot()
+            sendResponse(IPCResponse(ok: true, permissionSnapshot: snap, residentPID: getpid()), fd: fd)
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
 
         case .recentHandshakes:
             #if DEBUG
@@ -530,7 +588,8 @@ public struct InternalChannelClient: Sendable {
                 clientVersion: clientInfo?.version,
                 toolName: params.name,
                 arguments: params.arguments
-            )
+            ),
+            timeoutSeconds: 75
         )
         if !response.ok {
             if response.errorCode == "UNAUTHORIZED" {

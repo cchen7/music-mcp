@@ -35,8 +35,21 @@ final class AgentDJCoreTests: XCTestCase {
             "player_modes",
             "set_title"
         ]
-        XCTAssertEqual(Set(toolsByName.keys), expectedT0Tools)
-        XCTAssertEqual(ToolCatalog.allTools.count, 15)
+        let expectedT1Tools: Set<String> = [
+            "history_recent",
+            "history_top",
+            "library_search",
+            "library_playlists"
+        ]
+        let expectedT2Tools: Set<String> = [
+            "playlist_create",
+            "playlist_append",
+            "library_add",
+            "song_rate"
+        ]
+        let expectedAll = expectedT0Tools.union(expectedT1Tools).union(expectedT2Tools)
+        XCTAssertEqual(Set(toolsByName.keys), expectedAll)
+        XCTAssertEqual(ToolCatalog.allTools.count, 23)
 
         let readOnlyTools: Set<String> = [
             "catalog_search",
@@ -45,13 +58,23 @@ final class AgentDJCoreTests: XCTestCase {
             "top_charts",
             "playlist_tracks",
             "player_status",
-            "queue_get"
+            "queue_get",
+            "history_recent",
+            "history_top",
+            "library_search",
+            "library_playlists"
         ]
         for (name, tool) in toolsByName {
             let expectedReadOnly = readOnlyTools.contains(name)
             XCTAssertEqual(tool.annotations.readOnlyHint, expectedReadOnly, "Mismatch readOnlyHint on \(name)")
             XCTAssertEqual(tool.annotations.destructiveHint, false, "Every tool must declare destructiveHint=false (\(name))")
-            XCTAssertEqual(ToolCatalog.permissionTiers[name], .t0, "All 15 M2 tools must declare PermissionTier.t0 (\(name))")
+            if expectedT0Tools.contains(name) {
+                XCTAssertEqual(ToolCatalog.permissionTiers[name], .t0)
+            } else if expectedT1Tools.contains(name) {
+                XCTAssertEqual(ToolCatalog.permissionTiers[name], .t1)
+            } else {
+                XCTAssertEqual(ToolCatalog.permissionTiers[name], .t2)
+            }
             XCTAssertFalse(name.contains("delete"))
             XCTAssertFalse(name.contains("remove_library"))
             XCTAssertFalse(name.contains("rename"))
@@ -82,7 +105,7 @@ final class AgentDJCoreTests: XCTestCase {
         XCTAssertEqual(afterInit, 0, "initialize must not trigger resident backend connection (F-ARCH-03)")
 
         let (tools, _) = try await client.listTools()
-        XCTAssertEqual(tools.count, 15)
+        XCTAssertEqual(tools.count, 23)
         let afterList = await counter.count
         XCTAssertEqual(afterList, 0, "tools/list must not trigger resident backend connection (F-ARCH-03)")
 

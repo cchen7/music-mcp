@@ -159,3 +159,123 @@ public enum SleepTimerCommand: Hashable, Sendable {
     case endOfTrack
     case cancel
 }
+
+// MARK: - M3 Library & History Models (T1 & T2)
+
+public struct LibraryPlaylistSummary: Codable, Hashable, Sendable {
+    public let id: String
+    public let kind: String
+    public let title: String
+    public let description: String
+    public let can_edit: Bool
+    public let playable: Bool
+
+    public init(
+        id: String,
+        kind: String = "playlist",
+        title: String,
+        description: String = "",
+        can_edit: Bool = true,
+        playable: Bool = true
+    ) {
+        self.id = id
+        self.kind = kind
+        self.title = title
+        self.description = description
+        self.can_edit = can_edit
+        self.playable = playable
+    }
+}
+
+public struct HistoryRecentResponse: Codable, Hashable, Sendable {
+    public let count: Int
+    public let items: [TrackSummary]
+
+    public init(count: Int, items: [TrackSummary]) {
+        self.count = count
+        self.items = items
+    }
+}
+
+public struct HistoryTopResponse: Codable, Hashable, Sendable {
+    public let top_songs: [TrackSummary]
+    public let top_artists: [TrackSummary]
+    public let queried_artist: String?
+    public let artist_in_library: Bool?
+    public let matched_library_artist: TrackSummary?
+
+    public init(
+        top_songs: [TrackSummary],
+        top_artists: [TrackSummary],
+        queried_artist: String? = nil,
+        artist_in_library: Bool? = nil,
+        matched_library_artist: TrackSummary? = nil
+    ) {
+        self.top_songs = top_songs
+        self.top_artists = top_artists
+        self.queried_artist = queried_artist
+        self.artist_in_library = artist_in_library
+        self.matched_library_artist = matched_library_artist
+    }
+}
+
+public struct LibrarySearchResponse: Codable, Hashable, Sendable {
+    public let query: String
+    public let count: Int
+    public let items: [TrackSummary]
+
+    public init(query: String, count: Int, items: [TrackSummary]) {
+        self.query = query
+        self.count = count
+        self.items = items
+    }
+}
+
+public struct LibraryPlaylistsResponse: Codable, Hashable, Sendable {
+    public let count: Int
+    public let playlists: [LibraryPlaylistSummary]
+
+    public init(count: Int, playlists: [LibraryPlaylistSummary]) {
+        self.count = count
+        self.playlists = playlists
+    }
+}
+
+public struct PlaylistWriteResponse: Codable, Hashable, Sendable {
+    public let playlist_id: String
+    public let name: String
+    public let description: String?
+    public let added_track_count: Int
+
+    public init(
+        playlist_id: String,
+        name: String,
+        description: String? = nil,
+        added_track_count: Int
+    ) {
+        self.playlist_id = playlist_id
+        self.name = name
+        self.description = description
+        self.added_track_count = added_track_count
+    }
+}
+
+public struct LibraryAddResponse: Codable, Hashable, Sendable {
+    public let added_count: Int
+    public let item_ids: [String]
+
+    public init(added_count: Int, item_ids: [String]) {
+        self.added_count = added_count
+        self.item_ids = item_ids
+    }
+}
+
+public struct SongRateResponse: Codable, Hashable, Sendable {
+    public let song_id: String
+    public let rating: String
+
+    public init(song_id: String, rating: String) {
+        self.song_id = song_id
+        self.rating = rating
+    }
+}

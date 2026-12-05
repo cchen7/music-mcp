@@ -427,4 +427,280 @@ enum M2ToolArgumentParsers {
         }
         return trimmed
     }
+
+    // MARK: - M3 Library & History Parsers (T1 & T2)
+
+    static func parseHistoryRecent(_ args: [String: Value]?) throws -> Int {
+        var limit = 10
+        if let rawLim = args?["limit"], !rawLim.isNull {
+            guard let parsed = parseInt(rawLim), (1...ToolCatalog.maxSearchLimitPerType).contains(parsed) else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'limit' must be an integer between 1 and \(ToolCatalog.maxSearchLimitPerType).",
+                    hint: "Omit limit for default 10, or pass 1..\(ToolCatalog.maxSearchLimitPerType)."
+                )
+            }
+            limit = parsed
+        }
+        return limit
+    }
+
+    static func parseHistoryTop(_ args: [String: Value]?) throws -> (limit: Int, artistName: String?) {
+        let limit = try parseHistoryRecent(args)
+        var artistName: String?
+        if let rawArtist = args?["artist_name"], !rawArtist.isNull {
+            guard let s = rawArtist.stringValue else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'artist_name' must be a string when provided.",
+                    hint: "Pass an artist name such as 'Miles Davis' or omit artist_name."
+                )
+            }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            artistName = trimmed.isEmpty ? nil : trimmed
+        }
+        return (limit, artistName)
+    }
+
+    static func parseLibrarySearch(
+        _ args: [String: Value]?
+    ) throws -> (text: String, types: [LibrarySearchItemKind], limit: Int) {
+        guard let rawText = args?["text"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawText.isEmpty
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'text' must be a non-empty search string.",
+                hint: "Pass a non-empty query in 'text'."
+            )
+        }
+
+        var types: [LibrarySearchItemKind] = [.song]
+        if let rawTypes = args?["types"], !rawTypes.isNull {
+            guard let arr = rawTypes.arrayValue, !arr.isEmpty else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'types' must be a non-empty array when provided.",
+                    hint: "Allowed library item types: song, album, artist, playlist."
+                )
+            }
+            var parsed: [LibrarySearchItemKind] = []
+            for v in arr {
+                guard let s = v.stringValue, let k = LibrarySearchItemKind.parse(s) else {
+                    throw AgentDJToolError(
+                        code: .invalidArguments,
+                        message: "Unsupported library item type '\(v)'.",
+                        hint: "Allowed library item types: song, album, artist, playlist."
+                    )
+                }
+                if !parsed.contains(k) { parsed.append(k) }
+            }
+            types = parsed
+        }
+
+        let limit = try parseHistoryRecent(args)
+        return (rawText, types, limit)
+    }
+
+    static func parseLibraryPlaylists(_ args: [String: Value]?) throws -> Int {
+        var limit = 25
+        if let rawLim = args?["limit"], !rawLim.isNull {
+            guard let parsed = parseInt(rawLim), (1...100).contains(parsed) else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'limit' must be an integer between 1 and 100.",
+                    hint: "Omit limit for default 25, or pass 1..100."
+                )
+            }
+            limit = parsed
+        }
+        return limit
+    }
+
+    static func parsePlaylistCreate(
+        _ args: [String: Value]?
+    ) throws -> (name: String, description: String?, songIDs: [String]) {
+        guard let rawName = args?["name"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawName.isEmpty
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'name' is required and must be a non-empty string.",
+                hint: "Pass a playlist name between 1 and \(ToolCatalog.maxPlaylistNameLength) characters."
+            )
+        }
+        guard rawName.count <= ToolCatalog.maxPlaylistNameLength else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'name' is \(rawName.count) characters; maximum is \(ToolCatalog.maxPlaylistNameLength).",
+                hint: "Shorten playlist name to \(ToolCatalog.maxPlaylistNameLength) characters or fewer."
+            )
+        }
+
+        var description: String?
+        if let rawDesc = args?["description"], !rawDesc.isNull {
+            guard let s = rawDesc.stringValue else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'description' must be a string up to \(ToolCatalog.maxPlaylistDescriptionLength) characters.",
+                    hint: "Pass a string description or omit it."
+                )
+            }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count > ToolCatalog.maxPlaylistDescriptionLength {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'description' exceeds \(ToolCatalog.maxPlaylistDescriptionLength) characters.",
+                    hint: "Shorten description to \(ToolCatalog.maxPlaylistDescriptionLength) characters or fewer."
+                )
+            }
+            description = trimmed.isEmpty ? nil : trimmed
+        }
+
+        var songIDs: [String] = []
+        if let rawSongs = args?["song_ids"], !rawSongs.isNull {
+            guard let arr = rawSongs.arrayValue else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'song_ids' must be an array of song ID strings.",
+                    hint: "Pass song_ids from catalog_search or omit song_ids."
+                )
+            }
+            guard arr.count <= ToolCatalog.maxPlaylistSongsPerCall else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "'song_ids' contains \(arr.count) items; maximum per call is \(ToolCatalog.maxPlaylistSongsPerCall).",
+                    hint: "Create the playlist with up to \(ToolCatalog.maxPlaylistSongsPerCall) songs, then use playlist_append."
+                )
+            }
+            for item in arr {
+                guard let id = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                    throw AgentDJToolError(
+                        code: .invalidArguments,
+                        message: "Every item in 'song_ids' must be a non-empty string.",
+                        hint: "Pass valid song IDs from catalog_search."
+                    )
+                }
+                songIDs.append(id)
+            }
+        }
+
+        return (rawName, description, songIDs)
+    }
+
+    static func parsePlaylistAppend(
+        _ args: [String: Value]?
+    ) throws -> (playlistID: String, songIDs: [String]) {
+        guard let playlistID = args?["playlist_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !playlistID.isEmpty
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'playlist_id' is required and must be a non-empty string.",
+                hint: "Pass a personal playlist ID ('p.*') from library_playlists or playlist_create."
+            )
+        }
+        guard !playlistID.hasPrefix("pl.") else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "Cannot append songs to an Apple Music editorial playlist ('\(playlistID)').",
+                hint: "Pass a personal library playlist ID ('p.*') from library_playlists or playlist_create."
+            )
+        }
+        guard let rawSongs = args?["song_ids"]?.arrayValue, !rawSongs.isEmpty else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'song_ids' must be a non-empty array of 1 to \(ToolCatalog.maxPlaylistSongsPerCall) song IDs.",
+                hint: "Call catalog_search first and pass song_ids to append."
+            )
+        }
+        guard rawSongs.count <= ToolCatalog.maxPlaylistSongsPerCall else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'song_ids' contains \(rawSongs.count) items; maximum per call is \(ToolCatalog.maxPlaylistSongsPerCall).",
+                hint: "Split into batches of at most \(ToolCatalog.maxPlaylistSongsPerCall) songs."
+            )
+        }
+        var songIDs: [String] = []
+        for item in rawSongs {
+            guard let id = item.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Every item in 'song_ids' must be a non-empty string.",
+                    hint: "Pass valid song IDs."
+                )
+            }
+            songIDs.append(id)
+        }
+        return (playlistID, songIDs)
+    }
+
+    static func parseLibraryAdd(
+        _ args: [String: Value]?
+    ) throws -> (itemIDs: [String], kind: LibraryAddItemKind?) {
+        guard let rawIDs = args?["item_ids"]?.arrayValue, !rawIDs.isEmpty else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'item_ids' must be a non-empty array of 1 to \(ToolCatalog.maxQueuePlaySongs) catalog IDs.",
+                hint: "Pass catalog IDs from catalog_search."
+            )
+        }
+        guard rawIDs.count <= ToolCatalog.maxQueuePlaySongs else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'item_ids' contains \(rawIDs.count) items; maximum per call is \(ToolCatalog.maxQueuePlaySongs).",
+                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) IDs per call."
+            )
+        }
+        var itemIDs: [String] = []
+        for v in rawIDs {
+            guard let id = v.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Every item in 'item_ids' must be a non-empty string.",
+                    hint: "Pass valid catalog IDs."
+                )
+            }
+            itemIDs.append(id)
+        }
+
+        var kind: LibraryAddItemKind?
+        if let rawKind = args?["kind"], !rawKind.isNull {
+            guard let s = rawKind.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let parsed = LibraryAddItemKind(rawValue: s)
+            else {
+                throw AgentDJToolError(
+                    code: .invalidArguments,
+                    message: "Unsupported 'kind' '\(rawKind)' for library_add.",
+                    hint: "Allowed kinds: song, album, playlist."
+                )
+            }
+            kind = parsed
+        }
+        return (itemIDs, kind)
+    }
+
+    static func parseSongRate(
+        _ args: [String: Value]?
+    ) throws -> (songID: String, rating: SongRatingValue) {
+        guard let songID = args?["song_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !songID.isEmpty
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "'song_id' is required and must be a non-empty string.",
+                hint: "Pass a valid song ID from catalog_search or player_status."
+            )
+        }
+        guard let rawRating = args?["rating"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              let rating = SongRatingValue(rawValue: rawRating)
+        else {
+            throw AgentDJToolError(
+                code: .invalidArguments,
+                message: "Missing or invalid 'rating' for song_rate.",
+                hint: "Pass rating as 'love' or 'dislike'."
+            )
+        }
+        return (songID, rating)
+    }
 }

@@ -141,10 +141,19 @@ public actor MusicKitMusicService: MusicService {
     var sleepTimerDeadline: Date?
     var sleepTimerEndOfTrackSongID: String?
     var sleepTimerTask: Task<Void, Never>?
+    let webTransport: any AppleMusicWebTransport
     let onAsyncStateChange: (@Sendable () -> Void)?
 
-    public init(onAsyncStateChange: (@Sendable () -> Void)? = nil) {
+    public init(
+        webTransport: any AppleMusicWebTransport = LiveAppleMusicWebTransport(),
+        onAsyncStateChange: (@Sendable () -> Void)? = nil
+    ) {
+        self.webTransport = webTransport
         self.onAsyncStateChange = onAsyncStateChange
+    }
+
+    public func isAppleMusicAuthorized() async -> Bool {
+        MusicAuthorization.currentStatus == .authorized
     }
 
     public nonisolated static func isValidCatalogStoreSongID(_ id: String) -> Bool {
