@@ -368,10 +368,68 @@ def main() -> int:
                 proc2.stdin.close()
             proc2.wait(timeout=5)
 
-        # 8. Verify clientInfo was recorded on resident and shut down test resident cleanly
+        # 8. Verify clientInfo + M4 ConnectionCoordinator state & duplicate-launch single-instance protection (A11 & A12)
         hs = send_ipc(sock_path, {"token": state["token"], "kind": "recent_handshakes"})
         assert hs["ok"] is True and hs["handshakes"][-1]["clientName"] == "antigravity-client", hs
+
+        conn_state = send_ipc(sock_path, {"token": state["token"], "kind": "get_connection_state"})
+        assert conn_state["ok"] is True, conn_state
+        conn_snap = conn_state["connectionSnapshot"]
+        assert conn_snap["needsReconnect"] is False, conn_snap
+        connected_names = [c["displayName"] for c in conn_snap["connectedClients"]]
+        assert "Antigravity" in connected_names, connected_names
+
+        # A12: Launching a second resident process on the same IPC channel notifies existing resident & exits 0 cleanly
+        dup_proc = subprocess.run(
+            [str(APP_BIN), "--resident-headless", "--fake-music", "--ipc-name", ipc_name],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert dup_proc.returncode == 0, dup_proc.stderr
+        os.kill(resident_pid, 0)
+        after_dup = send_ipc(sock_path, {"token": state["token"], "kind": "get_connection_state"})
+        assert after_dup["reopenCount"] == 1 and after_dup["residentPID"] == resident_pid, after_dup
+
         send_ipc(sock_path, {"token": state["token"], "kind": "shutdown"})
+        for _ in range(30):
+            try:
+                os.kill(resident_pid, 0)
+                time.sleep(0.05)
+            except OSError:
+                break
+
+        # A11: Relaunch resident on same ipc_dir with a simulated moved executable path -> enters S5 needsReconnect
+        moved_env = os.environ.copy()
+        moved_env["AGENTDJ_TEST_EXEC_PATH"] = "/Applications/AgentDJ.app/Contents/MacOS/AgentDJ"
+        moved_resident = subprocess.Popen(
+            [str(APP_BIN), "--resident-headless", "--fake-music", "--ipc-name", ipc_name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=moved_env,
+        )
+        try:
+            for _ in range(40):
+                time.sleep(0.05)
+                if state_file.exists():
+                    st2 = json.loads(state_file.read_text(encoding="utf-8"))
+                    if int(st2["pid"]) == moved_resident.pid:
+                        break
+            st2 = json.loads(state_file.read_text(encoding="utf-8"))
+            resident_pid = int(st2["pid"])
+            moved_conn = send_ipc(st2["socketPath"], {"token": st2["token"], "kind": "get_connection_state"})
+            assert moved_conn["connectionSnapshot"]["needsReconnect"] is True, moved_conn
+
+            acked_conn = send_ipc(st2["socketPath"], {"token": st2["token"], "kind": "acknowledge_connection_path"})
+            assert acked_conn["connectionSnapshot"]["needsReconnect"] is False, acked_conn
+            send_ipc(st2["socketPath"], {"token": st2["token"], "kind": "shutdown"})
+        finally:
+            try:
+                moved_resident.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                moved_resident.kill()
+                moved_resident.wait()
     finally:
         if proc.stdin:
             proc.stdin.close()

@@ -10,7 +10,9 @@ private final class ResidentController: @unchecked Sendable {
     private var server: InternalChannelServer?
     private(set) var activeService: (any MusicService)?
     private(set) var permissionCoordinator: PermissionCoordinator?
+    private(set) var connectionCoordinator: ConnectionCoordinator?
     private(set) var isFakeMode = false
+    private(set) var wasBridgeAutoLaunch = false
     private var sigtermSource: DispatchSourceSignal?
     private var sigintSource: DispatchSourceSignal?
     private var terminationObserver: NSObjectProtocol?
@@ -29,6 +31,14 @@ private final class ResidentController: @unchecked Sendable {
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
         )
+
+        let autoLaunchFlagURL = directoryURL.appendingPathComponent("bridge-autolaunch.flag")
+        if FileManager.default.fileExists(atPath: autoLaunchFlagURL.path) {
+            self.wasBridgeAutoLaunch = true
+            try? FileManager.default.removeItem(at: autoLaunchFlagURL)
+        } else {
+            self.wasBridgeAutoLaunch = false
+        }
 
         let notifyPanel: @Sendable () -> Void = {
             DispatchQueue.main.async {
@@ -71,19 +81,46 @@ private final class ResidentController: @unchecked Sendable {
             presenterAttached: !isHeadless || interactiveHeadlessConsent
         )
 
+        let resolvedExecPath: String = {
+            #if DEBUG
+            if let overridePath = ProcessInfo.processInfo.environment["AGENTDJ_TEST_EXEC_PATH"],
+               !overridePath.isEmpty
+            {
+                return overridePath
+            }
+            #endif
+            return (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+                .resolvingSymlinksInPath()
+                .path
+        }()
+
+        let connCoordinator = ConnectionCoordinator(
+            storageFileURL: InternalChannelPaths.connectionStateFileURL(in: directoryURL),
+            currentExecutablePath: resolvedExecPath
+        )
+
+        let fakeSnapshot = self.isFakeMode
         let channelServer = try InternalChannelServer(
             directoryURL: directoryURL,
             service: musicService,
             permissionCoordinator: coordinator,
+            connectionCoordinator: connCoordinator,
             onShutdownRequested: { [weak self] in
                 self?.stopAndExitProcess()
             },
-            onToolExecuted: notifyPanel
+            onToolExecuted: notifyPanel,
+            onReopenRequested: {
+                guard !isHeadless && !fakeSnapshot else { return }
+                DispatchQueue.main.async {
+                    MenuBarPanelModel.shared.showAlreadyRunningPrompt()
+                }
+            }
         )
         try channelServer.start()
         self.server = channelServer
         self.activeService = musicService
         self.permissionCoordinator = coordinator
+        self.connectionCoordinator = connCoordinator
         installLifecycleHandlers(service: musicService)
     }
 
@@ -194,6 +231,9 @@ enum AgentDJEntrypoint {
         }
 
         if rawArgs.contains("--resident-headless") {
+            if InternalChannelClient(directoryURL: ipcDir).notifyReopenIfRunning() {
+                return
+            }
             do {
                 try ResidentController.shared.startIfNeeded(
                     directoryURL: ipcDir,
@@ -216,17 +256,25 @@ enum AgentDJEntrypoint {
             dispatchMain()
         }
 
+        if InternalChannelClient(directoryURL: ipcDir).notifyReopenIfRunning() {
+            return
+        }
+
         do {
             try ResidentController.shared.startIfNeeded(directoryURL: ipcDir, useFakeMusic: useFakeMusic)
             if let service = ResidentController.shared.activeService,
-               let coordinator = ResidentController.shared.permissionCoordinator
+               let coordinator = ResidentController.shared.permissionCoordinator,
+               let connCoordinator = ResidentController.shared.connectionCoordinator
             {
                 let suppressPopup = ResidentController.shared.isFakeMode
+                let allowOnboarding = !ResidentController.shared.wasBridgeAutoLaunch && !suppressPopup
                 MainActor.assumeIsolated {
                     MenuBarPanelModel.shared.bind(
                         service: service,
                         permissionCoordinator: coordinator,
-                        suppressConsentWindow: suppressPopup
+                        connectionCoordinator: connCoordinator,
+                        suppressConsentWindow: suppressPopup,
+                        allowOnboardingOnFirstLaunch: allowOnboarding
                     ) {
                         ResidentController.shared.stop()
                         NSApplication.shared.terminate(nil)
@@ -290,6 +338,14 @@ enum AgentDJEntrypoint {
     ) async throws {
         let execURL = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
             .resolvingSymlinksInPath()
+
+        try? FileManager.default.createDirectory(
+            at: ipcDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: NSNumber(value: Int16(0o700))]
+        )
+        let bridgeFlagURL = ipcDir.appendingPathComponent("bridge-autolaunch.flag")
+        try? Data("1".utf8).write(to: bridgeFlagURL, options: .atomic)
 
         #if DEBUG
         try FileManager.default.createDirectory(
@@ -356,7 +412,21 @@ enum AgentDJEntrypoint {
     }
 }
 
+final class AgentDJAppDelegate: NSObject, NSApplicationDelegate {
+    private let launchUptime = ProcessInfo.processInfo.systemUptime
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if ProcessInfo.processInfo.systemUptime - launchUptime > 1.5 {
+            MainActor.assumeIsolated {
+                MenuBarPanelModel.shared.showAlreadyRunningPrompt()
+            }
+        }
+        return false
+    }
+}
+
 struct AgentDJMenuBarApp: App {
+    @NSApplicationDelegateAdaptor(AgentDJAppDelegate.self) private var appDelegate
     @ObservedObject private var panelModel = MenuBarPanelModel.shared
 
     var body: some Scene {

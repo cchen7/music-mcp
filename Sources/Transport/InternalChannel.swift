@@ -68,11 +68,14 @@ public struct HandshakeRecord: Codable, Equatable, Sendable {
 public enum IPCRequestKind: String, Codable, Sendable {
     case ping
     case callTool = "call_tool"
+    case notifyReopen = "notify_reopen"
     case recentHandshakes = "recent_handshakes"
     case playDemo = "play_demo"
     case getPermissionState = "get_permission_state"
     case setPermissionState = "set_permission_state"
     case resolveActiveConsent = "resolve_active_consent"
+    case getConnectionState = "get_connection_state"
+    case acknowledgeConnectionPath = "acknowledge_connection_path"
     case shutdown
 }
 
@@ -81,6 +84,7 @@ public struct IPCRequest: Codable, Sendable {
     public let kind: IPCRequestKind
     public let clientName: String?
     public let clientVersion: String?
+    public let bridgeExecutablePath: String?
     public let toolName: String?
     public let arguments: [String: Value]?
     public let sharingEnabled: Bool?
@@ -92,6 +96,7 @@ public struct IPCRequest: Codable, Sendable {
         kind: IPCRequestKind,
         clientName: String? = nil,
         clientVersion: String? = nil,
+        bridgeExecutablePath: String? = nil,
         toolName: String? = nil,
         arguments: [String: Value]? = nil,
         sharingEnabled: Bool? = nil,
@@ -102,6 +107,7 @@ public struct IPCRequest: Codable, Sendable {
         self.kind = kind
         self.clientName = clientName
         self.clientVersion = clientVersion
+        self.bridgeExecutablePath = bridgeExecutablePath
         self.toolName = toolName
         self.arguments = arguments
         self.sharingEnabled = sharingEnabled
@@ -117,6 +123,8 @@ public struct IPCResponse: Codable, Sendable {
     public let toolResult: CallTool.Result?
     public let handshakes: [HandshakeRecord]?
     public let permissionSnapshot: PermissionSnapshot?
+    public let connectionSnapshot: ConnectionSnapshot?
+    public let reopenCount: Int?
     public let residentPID: Int32?
 
     public init(
@@ -126,6 +134,8 @@ public struct IPCResponse: Codable, Sendable {
         toolResult: CallTool.Result? = nil,
         handshakes: [HandshakeRecord]? = nil,
         permissionSnapshot: PermissionSnapshot? = nil,
+        connectionSnapshot: ConnectionSnapshot? = nil,
+        reopenCount: Int? = nil,
         residentPID: Int32? = nil
     ) {
         self.ok = ok
@@ -134,6 +144,8 @@ public struct IPCResponse: Codable, Sendable {
         self.toolResult = toolResult
         self.handshakes = handshakes
         self.permissionSnapshot = permissionSnapshot
+        self.connectionSnapshot = connectionSnapshot
+        self.reopenCount = reopenCount
         self.residentPID = residentPID
     }
 }
@@ -153,6 +165,10 @@ public enum InternalChannelPaths {
 
     public static func privacyStateFileURL(in directory: URL) -> URL {
         directory.appendingPathComponent("privacy.json", isDirectory: false)
+    }
+
+    public static func connectionStateFileURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("connection.json", isDirectory: false)
     }
 }
 
@@ -184,12 +200,18 @@ public enum InternalChannelError: Error, LocalizedError, Sendable {
 
 private actor HandshakeStore {
     private var records: [HandshakeRecord] = []
+    private(set) var reopenCount: Int = 0
 
     func append(_ record: HandshakeRecord) {
         records.append(record)
         if records.count > 50 {
             records.removeFirst(records.count - 50)
         }
+    }
+
+    func incrementReopen() -> Int {
+        reopenCount += 1
+        return reopenCount
     }
 
     func all() -> [HandshakeRecord] {
@@ -204,9 +226,11 @@ public final class InternalChannelServer: @unchecked Sendable {
 
     private let service: any MusicService
     public let permissionCoordinator: PermissionCoordinator?
+    public let connectionCoordinator: ConnectionCoordinator?
     private let token: String
     private let onShutdownRequested: (@Sendable () -> Void)?
     private let onToolExecuted: (@Sendable () -> Void)?
+    private let onReopenRequested: (@Sendable () -> Void)?
     private let handshakeStore = HandshakeStore()
     private var listenFD: Int32 = -1
     private let acceptQueue = DispatchQueue(label: "dev.agentdj.ipc.accept", qos: .userInitiated)
@@ -217,17 +241,21 @@ public final class InternalChannelServer: @unchecked Sendable {
         directoryURL: URL = InternalChannelPaths.defaultDirectory(),
         service: any MusicService,
         permissionCoordinator: PermissionCoordinator? = nil,
+        connectionCoordinator: ConnectionCoordinator? = nil,
         onShutdownRequested: (@Sendable () -> Void)? = nil,
-        onToolExecuted: (@Sendable () -> Void)? = nil
+        onToolExecuted: (@Sendable () -> Void)? = nil,
+        onReopenRequested: (@Sendable () -> Void)? = nil
     ) throws {
         self.directoryURL = directoryURL
         self.socketURL = InternalChannelPaths.socketURL(in: directoryURL)
         self.stateFileURL = InternalChannelPaths.stateFileURL(in: directoryURL)
         self.service = service
         self.permissionCoordinator = permissionCoordinator
+        self.connectionCoordinator = connectionCoordinator
         self.token = try ConstantTime.generateToken256Hex()
         self.onShutdownRequested = onShutdownRequested
         self.onToolExecuted = onToolExecuted
+        self.onReopenRequested = onReopenRequested
     }
 
     public func start() throws {
@@ -380,6 +408,11 @@ public final class InternalChannelServer: @unchecked Sendable {
         case .ping:
             sendResponse(IPCResponse(ok: true, residentPID: getpid()), fd: fd)
 
+        case .notifyReopen:
+            let count = await handshakeStore.incrementReopen()
+            onReopenRequested?()
+            sendResponse(IPCResponse(ok: true, reopenCount: count, residentPID: getpid()), fd: fd)
+
         case .callTool:
             let toolName = request.toolName ?? ""
             let clientName = request.clientName ?? "unknown"
@@ -393,6 +426,11 @@ public final class InternalChannelServer: @unchecked Sendable {
                     timestamp: iso
                 )
             )
+            await connectionCoordinator?.recordClientActivity(
+                rawClientName: clientName,
+                toolName: toolName,
+                bridgeExecutablePath: request.bridgeExecutablePath
+            )
             let result = await ToolDispatcher.execute(
                 params: CallTool.Parameters(name: toolName, arguments: request.arguments),
                 service: service,
@@ -401,6 +439,31 @@ public final class InternalChannelServer: @unchecked Sendable {
             )
             sendResponse(IPCResponse(ok: true, toolResult: result, residentPID: getpid()), fd: fd)
             onToolExecuted?()
+
+        case .getConnectionState:
+            #if DEBUG
+            let snap = await connectionCoordinator?.snapshot()
+            let reopens = await handshakeStore.reopenCount
+            sendResponse(
+                IPCResponse(ok: true, connectionSnapshot: snap, reopenCount: reopens, residentPID: getpid()),
+                fd: fd
+            )
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
+
+        case .acknowledgeConnectionPath:
+            #if DEBUG
+            await connectionCoordinator?.acknowledgeCurrentExecutablePath()
+            let snap = await connectionCoordinator?.snapshot()
+            let reopens = await handshakeStore.reopenCount
+            sendResponse(
+                IPCResponse(ok: true, connectionSnapshot: snap, reopenCount: reopens, residentPID: getpid()),
+                fd: fd
+            )
+            #else
+            sendResponse(IPCResponse(ok: false, errorCode: "FORBIDDEN", errorMessage: "Debug-only command"), fd: fd)
+            #endif
 
         case .getPermissionState:
             #if DEBUG
@@ -574,11 +637,37 @@ public struct InternalChannelClient: Sendable {
         return res.ok
     }
 
+    public func notifyReopenIfRunning() -> Bool {
+        guard let state = try? readStateFile(),
+              state.pid != getpid(),
+              let res = try? sendRaw(
+                socketPath: state.socketPath,
+                request: IPCRequest(token: state.token, kind: .notifyReopen),
+                timeoutSeconds: 3
+              )
+        else {
+            return false
+        }
+        return res.ok
+    }
+
     public func callTool(
         params: CallTool.Parameters,
         clientInfo: Client.Info?
     ) throws -> CallTool.Result {
         let state = try readStateFile()
+        let bridgePath: String = {
+            #if DEBUG
+            if let overridePath = ProcessInfo.processInfo.environment["AGENTDJ_TEST_BRIDGE_EXEC_PATH"],
+               !overridePath.isEmpty
+            {
+                return overridePath
+            }
+            #endif
+            return (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+                .resolvingSymlinksInPath()
+                .path
+        }()
         let response = try sendRaw(
             socketPath: state.socketPath,
             request: IPCRequest(
@@ -586,6 +675,7 @@ public struct InternalChannelClient: Sendable {
                 kind: .callTool,
                 clientName: clientInfo?.name,
                 clientVersion: clientInfo?.version,
+                bridgeExecutablePath: bridgePath,
                 toolName: params.name,
                 arguments: params.arguments
             ),

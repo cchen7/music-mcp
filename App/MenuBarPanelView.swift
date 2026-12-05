@@ -64,15 +64,19 @@ final class MenuBarPanelModel: ObservableObject {
 
     @Published private(set) var uiState: ResidentUIState
     @Published private(set) var permissionSnapshot: PermissionSnapshot
+    @Published private(set) var connectionSnapshot: ConnectionSnapshot
+    @Published private(set) var didJustCopySetupPrompt: Bool = false
     @Published var lastErrorText: String?
     @Published private(set) var isBusy: Bool = false
 
     private var service: (any MusicService)?
     private var permissionCoordinator: PermissionCoordinator?
+    private var connectionCoordinator: ConnectionCoordinator?
     private var onQuit: (() -> Void)?
     private var suppressConsentWindow = false
     private var cancellables: Set<AnyCancellable> = []
     private var pollTimer: Timer?
+    private var copyFeedbackTask: Task<Void, Never>?
     private var isPanelVisible = false
 
     private init() {
@@ -105,10 +109,22 @@ final class MenuBarPanelModel: ObservableObject {
             activePrompt: nil,
             recentRequests: []
         )
+        let fallbackPath = (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0]))
+            .resolvingSymlinksInPath()
+            .path
+        self.connectionSnapshot = ConnectionSnapshot(
+            currentExecutablePath: fallbackPath,
+            needsReconnect: false,
+            hasCompletedOnboarding: true,
+            connectedClients: []
+        )
     }
 
     var menuBarIconState: MenuBarIconVisualState {
-        if uiState.authorizationStatus != "authorized" || permissionSnapshot.activePrompt != nil {
+        if uiState.authorizationStatus != "authorized"
+            || permissionSnapshot.activePrompt != nil
+            || connectionSnapshot.needsReconnect
+        {
             return .attention
         }
         return uiState.playbackState == "playing" ? .playing : .idle
@@ -118,7 +134,7 @@ final class MenuBarPanelModel: ObservableObject {
         if uiState.authorizationStatus != "authorized" {
             return .setup
         }
-        if permissionSnapshot.activePrompt != nil {
+        if permissionSnapshot.activePrompt != nil || connectionSnapshot.needsReconnect {
             return .attention
         }
         if uiState.canPlayCatalog == false {
@@ -130,11 +146,14 @@ final class MenuBarPanelModel: ObservableObject {
     func bind(
         service: any MusicService,
         permissionCoordinator: PermissionCoordinator,
+        connectionCoordinator: ConnectionCoordinator,
         suppressConsentWindow: Bool = false,
+        allowOnboardingOnFirstLaunch: Bool = false,
         onQuit: @escaping () -> Void
     ) {
         self.service = service
         self.permissionCoordinator = permissionCoordinator
+        self.connectionCoordinator = connectionCoordinator
         self.suppressConsentWindow = suppressConsentWindow
         self.onQuit = onQuit
         cancellables.removeAll()
@@ -148,6 +167,24 @@ final class MenuBarPanelModel: ObservableObject {
                     if !self.suppressConsentWindow {
                         ConsentWindowController.shared.sync(with: snap.activePrompt, model: self)
                     }
+                }
+            }
+            await connectionCoordinator.setStateObserver { [weak self] connSnap in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.connectionSnapshot = connSnap
+                }
+            }
+            let initialConn = await connectionCoordinator.snapshot()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.connectionSnapshot = initialConn
+                if allowOnboardingOnFirstLaunch
+                    && !suppressConsentWindow
+                    && !initialConn.hasCompletedOnboarding
+                    && initialConn.connectedClients.isEmpty
+                {
+                    OnboardingWindowController.shared.showIfNeeded(model: self)
                 }
             }
         }
@@ -199,6 +236,82 @@ final class MenuBarPanelModel: ObservableObject {
 
     func openSettingsWindow(tab: AgentDJSettingsTab = .privacy) {
         SettingsWindowController.shared.show(tab: tab, model: self)
+    }
+
+    func openConnectWindow(tab: ConnectWindowTab = .quick) {
+        ConnectWindowController.shared.show(tab: tab, model: self)
+    }
+
+    func showAlreadyRunningPrompt() {
+        guard !suppressConsentWindow else { return }
+        AlreadyRunningWindowController.shared.show()
+    }
+
+    func connectedRecord(for client: SupportedMCPClient) -> ConnectedClientRecord? {
+        connectionSnapshot.connectedClients.first {
+            $0.displayName.caseInsensitiveCompare(client.matchedDisplayName) == .orderedSame
+        }
+    }
+
+    func copySetupPromptToPasteboard() {
+        let prompt = ConnectionTemplates.setupPrompt(
+            executablePath: connectionSnapshot.currentExecutablePath
+        )
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(prompt, forType: .string)
+
+        copyFeedbackTask?.cancel()
+        didJustCopySetupPrompt = true
+        copyFeedbackTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                self?.didJustCopySetupPrompt = false
+            }
+        }
+
+        if let connectionCoordinator {
+            Task {
+                await connectionCoordinator.acknowledgeCurrentExecutablePath()
+            }
+        }
+    }
+
+    func copyManualCommandToPasteboard(for client: SupportedMCPClient) {
+        let cmd = client.addCommand(executablePath: connectionSnapshot.currentExecutablePath)
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(cmd, forType: .string)
+
+        if let connectionCoordinator {
+            Task {
+                await connectionCoordinator.acknowledgeCurrentExecutablePath()
+            }
+        }
+    }
+
+    func markOnboardingCompleted() {
+        guard let connectionCoordinator else { return }
+        Task {
+            await connectionCoordinator.markOnboardingCompleted()
+        }
+    }
+
+    func requestAppleMusicAccessAndContinue(onDone: @escaping () -> Void) {
+        guard !isBusy else { return }
+        isBusy = true
+        lastErrorText = nil
+        NSApplication.shared.activate()
+        Task {
+            _ = await MusicKitMusicService.requestAuthorizationInteractively()
+            if let mk = service as? MusicKitMusicService {
+                await mk.invalidateSubscriptionCache()
+            }
+            await refresh()
+            isBusy = false
+            onDone()
+        }
     }
 
     func setPanelVisible(_ visible: Bool) {
@@ -715,6 +828,12 @@ struct MenuBarPanelView: View {
     @ViewBuilder
     private var authorizedContent: some View {
         VStack(spacing: 0) {
+            if model.connectionSnapshot.needsReconnect {
+                reconnectWarningBanner
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+
             if model.uiState.canPlayCatalog == false && model.uiState.currentTrack == nil {
                 noSubscriptionStateView
             } else if let track = model.uiState.currentTrack {
@@ -738,33 +857,116 @@ struct MenuBarPanelView: View {
             Divider()
                 .padding(.horizontal, 14)
 
-            panelPermissionsSection
+            connectAndPermissionsSection
         }
     }
 
-    private var panelPermissionsSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            panelPermissionRow(
-                title: "共享资料库和收听记录",
-                subtitle: "允许 AI 读取你的歌单、资料库和最近播放",
-                isOn: Binding(
-                    get: { model.permissionSnapshot.sharingEnabled },
-                    set: { model.setSharingEnabled($0) }
-                )
-            )
+    private var reconnectWarningBanner: some View {
+        let bgOpacity = colorScheme == .dark ? 0.22 : 0.14
+        return HStack(alignment: .top, spacing: 9) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(.orange)
+                .padding(.top, 1)
 
-            panelPermissionRow(
-                title: "允许修改资料库",
-                subtitle: "新建歌单、添加歌曲和评分；不会删除任何内容",
-                isOn: Binding(
-                    get: { model.permissionSnapshot.changesEnabled },
-                    set: { model.setChangesEnabled($0) }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("AgentDJ 的位置变了")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                Text("你移动或更新了 App，AI 里记的旧路径已失效。复制新的设置提示词，粘贴给每个 AI 即可。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
+                    model.copySetupPromptToPasteboard()
+                }
+                .buttonStyle(.plain)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Color.accentColor)
+                .padding(.top, 1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 11)
+        .padding(.trailing, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.orange.opacity(bgOpacity))
+        )
+    }
+
+    private var connectAndPermissionsSection: some View {
+        let clients = model.connectionSnapshot.connectedClients
+        let isUnconnectedHighlight = clients.isEmpty
+        let highlightBg: Color = isUnconnectedHighlight
+            ? Color.accentColor.opacity(colorScheme == .dark ? 0.16 : 0.09)
+            : Color.clear
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("连接你的 AI")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(clients.isEmpty ? "还没有连接" : "已连接 \(clients.count) 个")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+            }
+
+            if clients.isEmpty {
+                Text("三步连上：复制设置提示词 → 粘贴给你的 AI → 让它放一首歌试试")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(clients.prefix(4)) { record in
+                        ClientChipView(label: record.displayName)
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button(model.didJustCopySetupPrompt ? "已复制" : "复制设置提示词") {
+                    model.copySetupPromptToPasteboard()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+
+                Button("手动设置…") {
+                    model.openConnectWindow(tab: .manual)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                panelPermissionRow(
+                    title: "共享资料库和收听记录",
+                    subtitle: "允许 AI 读取你的歌单、资料库和最近播放",
+                    isOn: Binding(
+                        get: { model.permissionSnapshot.sharingEnabled },
+                        set: { model.setSharingEnabled($0) }
+                    )
                 )
-            )
+
+                panelPermissionRow(
+                    title: "允许修改资料库",
+                    subtitle: "新建歌单、添加歌曲和评分；不会删除任何内容",
+                    isOn: Binding(
+                        get: { model.permissionSnapshot.changesEnabled },
+                        set: { model.setChangesEnabled($0) }
+                    )
+                )
+            }
+            .padding(.top, 2)
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 8)
+        .background(highlightBg)
     }
 
     private func panelPermissionRow(
