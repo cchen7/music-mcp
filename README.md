@@ -110,10 +110,9 @@ AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装
 
 ### 方式一：直接下载 DMG 安装包（推荐）
 
-前往 [**GitHub Releases**](../../releases/latest) 下载最新的 **`AgentDJ-1.0.0.dmg`**（通用架构 `arm64 + x86_64`，需 **macOS 14.0+**）：
-1. 双击打开 `.dmg`，将 **`AgentDJ.app`** 拖入右侧 **`Applications`** 文件夹；
-2. 打开 `AgentDJ.app`（首次打开若遇到 macOS 安全性拦截，可在 **「系统设置 › 隐私与安全性」** 底部点一次「仍要打开」，或执行 `xattr -cr /Applications/AgentDJ.app`）；
-3. 点开右上角菜单栏中的 **AgentDJ** 图标完成 Apple Music 授权，点击 **「复制设置提示词」** 粘贴给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）** 即可开播。
+前往 [**GitHub Releases**](../../releases/latest) 下载最新的 **`AgentDJ-1.0.0.dmg`**（通用架构 `arm64 + x86_64`，已通过 Apple Developer ID 签名与官方公证装订，需 **macOS 14.0+**）：
+1. 双击打开 `.dmg`，将 **`AgentDJ.app`** 拖入右侧 **`Applications`** 文件夹并启动；
+2. 点开右上角菜单栏中的 **AgentDJ** 图标完成 Apple Music 授权，点击 **「复制设置提示词」** 粘贴给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）** 即可开播。
 
 ### 方式二：从源码自行构建
 
@@ -188,7 +187,7 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 
 ## 🚀 Quick Start
 
-1. **Download Prebuilt DMG (Recommended)**: Grab **`AgentDJ-1.0.0.dmg`** from [**GitHub Releases**](../../releases/latest) (Universal `arm64 + x86_64`, macOS 14.0+), drag **`AgentDJ.app`** into **`Applications`**, and launch it *(if macOS Gatekeeper prompts on first launch, click **Open Anyway** under **System Settings › Privacy & Security**, or run `xattr -cr /Applications/AgentDJ.app`)*.
+1. **Download Prebuilt DMG (Recommended)**: Grab **`AgentDJ-1.0.0.dmg`** from [**GitHub Releases**](../../releases/latest) (Universal `arm64 + x86_64`, Apple Developer ID signed & notarized, macOS 14.0+), drag **`AgentDJ.app`** into **`Applications`**, and launch it.
 2. **Or Build from Source**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
    ```bash
    make test
