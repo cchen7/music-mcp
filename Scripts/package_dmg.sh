@@ -109,7 +109,7 @@ fi
 VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$NOTARIZED_APP/Contents/Info.plist")"
 DMG_NAME="AgentDJ-${VERSION}.dmg"
 DMG_PATH="$DMG_WORK_DIR/$DMG_NAME"
-TMP_DMG_PATH="$DMG_WORK_DIR/.${DMG_NAME}.tmp"
+TMP_DMG_PATH="$DMG_WORK_DIR/.tmp-${DMG_NAME}"
 
 echo "4/4 Packaging $DMG_NAME..."
 rm -rf "$STAGE_DIR" "$TMP_DMG_PATH" "$DMG_PATH" "$DMG_PATH.sha256"
