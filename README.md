@@ -13,7 +13,7 @@
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)
 ![MCP Stdio](https://img.shields.io/badge/MCP-24%20Tools%20%C2%B7%203%20Prompts%20%C2%B7%201%20Resource-6E56CF?style=flat-square)
 ![Zero Open Ports](https://img.shields.io/badge/Network-Zero%20Open%20Ports-10B981?style=flat-square)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3B82F6?style=flat-square)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 </div>
 
@@ -204,5 +204,5 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 ---
 
 <p align="center">
-  <sub>Released under the <a href="LICENSE">MIT License</a>. Apple Music and macOS are trademarks of Apple Inc. AgentDJ is an independent project and is not affiliated with or endorsed by Apple Inc.</sub>
+  <sub>Released under the <a href="LICENSE">MITNC-1.0</a>. Apple Music and macOS are trademarks of Apple Inc. AgentDJ is an independent project and is not affiliated with or endorsed by Apple Inc.</sub>
 </p>
