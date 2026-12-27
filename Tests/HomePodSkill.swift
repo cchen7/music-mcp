@@ -21,6 +21,9 @@ let active = Route(name: "Studio", divider: false, checked: true, isController: 
 precondition(Route.only("Studio", in: [remote, active, divider, original]))
 precondition(!Route.only("Studio", in: [remote, active, computer, divider, original]))
 precondition(!Route.only("Studio", in: [remote, active, speaker, divider, original]))
+let unknown = Route(name: "Other", divider: false, checked: nil, isController: false)
+precondition(!Route.only("Studio", in: [remote, active, unknown, divider, original]))
+precondition(!Route.only("Studio", in: [remote, divider, active, original]))
 precondition(!Route.only("studio", in: [remote, active, divider, original]))
 
 let fields: [String: Any] = [
@@ -42,6 +45,10 @@ precondition(first.matchesTrack(["No. 7", "1:17"]))
 precondition(!first.matchesTrack(["No. 7", "1:22"]))
 precondition(!first.matchesTrack(["No. 77", "1:17"]))
 precondition(!first.matchesQueued([first.title, "Other album"]))
+precondition(!first.matchesQueued([first.title, "Other Artist — Other Piano"]))
+let titleTrack = parseInput(["title": "Piano"])!.songs[0]
+precondition(!titleTrack.matchesQueued(["Piano", "Other Artist"]))
+precondition(first.matchesQueued([first.title, first.artist]))
 let tracks = [[first.title, "Artist — Piano"], [second.title, "Artist — Piano"]]
 precondition(Song.queueMatches(tracks, [first, second]))
 precondition(!Song.queueMatches(tracks, [second, first]))

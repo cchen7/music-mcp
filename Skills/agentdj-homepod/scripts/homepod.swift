@@ -57,7 +57,14 @@ struct Song: Decodable {
     }
 
     func matchesQueued(_ fields: [String]) -> Bool {
-        fields.contains(title) && fields.contains { $0.contains(artist) || $0.contains(album) }
+        // Match the whole artist field, including when the queue displays “Artist — Album”.
+        guard fields.contains(title) else { return false }
+        return fields.contains { field in
+            guard field != title else { return false }
+            return field == artist || [" — ", " – ", " - ", " · "].contains { separator in
+                field == artist + separator + album || field == album + separator + artist
+            }
+        }
     }
 
     static func queueMatches(_ rows: [[String]], _ songs: [Song]) -> Bool {
@@ -90,6 +97,10 @@ struct Route {
         // Music can uppercase the local computer heading but preserve case in the output row.
         let outputs = rows.filter { $0.checked == true }
         guard let first = rows.first, first.isController, outputs.count == 1,
+              rows.allSatisfy({ !$0.name.isEmpty }), rows.filter(\.divider).count == 1,
+              let divider = rows.firstIndex(where: { $0.divider }), divider > 1,
+              rows[1..<divider].contains(where: { $0.checked == true }),
+              rows[1..<divider].allSatisfy({ !$0.isController && (local || $0.checked != nil) }),
               rows.filter({ $0.name == target && $0.checked != nil }).count <= 1
         else { return false }
         return [first.name, outputs[0].name].allSatisfy {
@@ -146,11 +157,13 @@ func bounds(_ el: Element) -> CGRect? {
 struct Picker {
     let popover: Element
     let table: Element
-    var rows: [Element] { children(table).filter { role($0) == "AXRow" } }
+    var rows: [Element] { read(table, "AXRows") as? [Element] ?? [] }
 
     func routes() throws -> [Route] {
         try rows.map { row in
             let controls = cells(row)
+            guard role(row) == "AXRow", children(row).count == 1, !controls.isEmpty,
+                  controls.allSatisfy({ !role($0).isEmpty }) else { throw Failure("unknown_output") }
             let name = controls.first.map { string($0, "AXValue") } ?? ""
             let boxes = controls.filter { role($0) == "AXCheckBox" }
             var checked: Bool?
@@ -180,6 +193,7 @@ final class MusicWindow {
     var original: String?
     var changed = false
     var restored = true
+    var pausedItem: [String]?
     var target: String { request.speaker }
 
     init(_ input: Request) throws {
@@ -295,8 +309,13 @@ final class MusicWindow {
 
     func verifyTarget() throws {
         guard showingTarget() else { throw Failure("remote_not_selected") }
-        try withPicker { _, routes in
-            guard Route.only(target, in: routes) else { throw Failure("controller_changed_or_grouped") }
+        try withPicker { picker, routes in
+            guard Route.only(target, in: routes), let top = picker.rows.first else {
+                throw Failure("controller_changed_or_grouped")
+            }
+            let item = cells(top).dropFirst().filter { role($0) == "AXStaticText" }.map { string($0, "AXValue") }
+            if let pausedItem, pausedItem != item { throw Failure("current_item_changed") }
+            pausedItem = item
         }
         guard showingTarget() else { throw Failure("remote_not_selected") }
     }
@@ -441,8 +460,8 @@ final class MusicWindow {
     func currentMatches(_ song: Song) throws -> Bool {
         try withPicker { picker, routes in
             guard Route.only(target, in: routes), let top = picker.rows.first else { throw Failure("remote_not_selected") }
-            let text = cells(top).flatMap(labels) + (mini("subtitle").map(labels) ?? [])
-            return text.contains { $0.contains(song.title) }
+            let text = cells(top).dropFirst().filter { role($0) == "AXStaticText" }.flatMap(labels)
+            return song.matchesQueued(text)
         }
     }
 
@@ -456,6 +475,7 @@ final class MusicWindow {
         changed = true
         try press(next)
         Thread.sleep(forTimeInterval: 1.5)
+        try expectQueue(Array(request.songs.dropFirst()))
         guard try currentMatches(first) else { throw Failure("start_unconfirmed") }
         if paused(), let resume = mini("playbackTransportControl") { try press(resume) }
         func playing() -> Bool {
@@ -465,7 +485,6 @@ final class MusicWindow {
             mini("playbackSlider").flatMap { read($0, "AXValue") as? NSNumber }?.doubleValue
         }
         guard wait(5, until: playing), let initial = position() else { throw Failure("start_unconfirmed") }
-        try expectQueue(Array(request.songs.dropFirst()))
         guard wait(5, until: { playing() && (position() ?? initial) > initial }), try currentMatches(first) else {
             throw Failure("progress_unconfirmed")
         }
@@ -482,9 +501,11 @@ final class MusicWindow {
             }
         }
         try takeControl()
+        if pausedItem == nil { try verifyTarget() }
         guard paused() else { throw Failure("not_paused") }
         let prior = try withQueue { try Queue($0) }
-        if play && !replace && (!prior.rows.isEmpty || mini("playbackSlider").map(enabled) == true) {
+        let idle = prior.rows.isEmpty && pausedItem?.contains(where: { ["未在播放", "Not Playing"].contains($0) }) == true
+        if play && !replace && !idle {
             throw Failure("confirm_replacement")
         }
         // Verify all tracks before changing even one pending item on the speaker.
@@ -492,8 +513,7 @@ final class MusicWindow {
         try verifyTarget()
         guard paused() else { throw Failure("not_paused") }
         if !play {
-            return prior.rows.isEmpty && mini("playbackSlider").map(enabled) != true
-                ? "matched" : "matched_existing_queue"
+            return idle ? "matched" : "matched_existing_queue"
         }
 
         try withQueue { pane in
