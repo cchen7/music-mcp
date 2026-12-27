@@ -1,0 +1,3 @@
+interface:
+  display_name: "AgentDJ HomePod"
+  short_description: "Queue Apple Music on a named HomePod from Codex"

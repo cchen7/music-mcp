@@ -36,6 +36,7 @@ dmg:
 
 test: build
 	python3 Scripts/generate_xcodeproj.py --check
+	cat Skills/agentdj-homepod/scripts/homepod.swift Tests/HomePodSkill.swift | swift -module-cache-path $(DERIVED_DATA)/ModuleCache.noindex -D HOME_POD_TEST -
 	swift test \
 		--scratch-path $(SWIFTPM_SCRATCH) \
 		--cache-path $(SWIFTPM_CACHE)
