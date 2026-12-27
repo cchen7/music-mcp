@@ -2,6 +2,24 @@ import Darwin
 import Foundation
 import MCPCore
 
+public enum HomePodSelection {
+    public static let preferenceKey = "preferredHomePod"
+
+    public static func nearbyNames() async throws -> [String] {
+        try await HomePodDiscovery.discover().map(\.name)
+    }
+
+    static func resolve(_ requested: String?, fallback: String?) throws -> String {
+        guard let name = (requested ?? fallback)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, name.utf8.count <= 63,
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw AgentDJToolError(code: .invalidArguments, message: "An exact HomePod name is required.",
+                                   hint: "Specify speaker, or choose a default in AgentDJ and explicitly pass use_default=true.")
+        }
+        return name
+    }
+}
+
 struct HomePodEndpoint: Equatable, Sendable {
     let name: String
     let address: String

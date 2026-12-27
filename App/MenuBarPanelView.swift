@@ -916,6 +916,85 @@ struct StatusPillView: View {
     }
 }
 
+private struct HomePodPicker: View {
+    let strings: AppStrings
+    @AppStorage(HomePodSelection.preferenceKey) private var selected = ""
+    @State private var presented = false
+    @State private var names: [String] = []
+    @State private var searching = false
+    @State private var failed = false
+    @State private var revision = 0
+
+    var body: some View {
+        let title = strings.tr("默认 HomePod", "Default HomePod")
+        Button {
+            presented = true
+        } label: {
+            Image(systemName: selected.isEmpty ? "homepod" : "homepod.fill")
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(selected.isEmpty ? title : "\(title) · \(selected)")
+        .accessibilityLabel(title)
+        .accessibilityValue(selected)
+        .popover(isPresented: $presented) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(title).font(.headline)
+                    Spacer()
+                    if searching { ProgressView().controlSize(.small) }
+                    Button {
+                        revision += 1
+                    } label: {
+                        Label(strings.tr("重新查找", "Refresh"), systemImage: "arrow.clockwise")
+                            .labelStyle(.iconOnly)
+                    }
+                    .disabled(searching)
+                    .buttonStyle(.borderless)
+                }
+                Text(strings.tr("说“在 HomePod 播放”时使用。普通点歌仍在 Mac 播放。",
+                                "Used when you ask for HomePod. Other requests still play on your Mac."))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Picker(title, selection: $selected) {
+                    Text(strings.tr("每次指定名称", "Specify a name each time")).tag("")
+                    if !selected.isEmpty && !names.contains(selected) {
+                        Text(verbatim: searching ? selected : selected + strings.tr("（未找到）", " (unavailable)"))
+                            .tag(selected).disabled(true)
+                    }
+                    ForEach(Array(Set(names)).sorted(), id: \.self) { name in
+                        let duplicate = names.filter { $0 == name }.count > 1
+                        Text(verbatim: duplicate ? name + strings.tr("（同名）", " (duplicate)") : name)
+                            .tag(name).disabled(duplicate)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+                if !searching && (names.isEmpty || failed) {
+                    Text(strings.tr("未找到 HomePod。请检查 Wi-Fi 和 AgentDJ 的本地网络权限，再重新查找。",
+                                    "No HomePod found. Check Wi-Fi and Local Network access for AgentDJ, then refresh."))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(16)
+            .frame(width: 275)
+            .task(id: revision) {
+                searching = true
+                names = []
+                let found = try? await HomePodSelection.nearbyNames()
+                guard !Task.isCancelled else { return }
+                failed = found == nil
+                names = found ?? []
+                searching = false
+            }
+        }
+    }
+}
+
 struct MenuBarPanelView: View {
     @ObservedObject var model: MenuBarPanelModel
     @Environment(\.colorScheme) private var colorScheme
@@ -962,6 +1041,9 @@ struct MenuBarPanelView: View {
                     .foregroundStyle(.primary)
             }
             Spacer(minLength: 8)
+            if model.uiState.authorizationStatus == "authorized" {
+                HomePodPicker(strings: s)
+            }
             StatusPillView(
                 kind: model.statusBadgeKind,
                 overrideLabel: s.statusBadgeLabel(for: model.statusBadgeKind)

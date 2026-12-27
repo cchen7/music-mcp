@@ -1,7 +1,9 @@
 import CryptoKit
 import Foundation
+import MCP
 import MCPCore
 @testable import Music
+import Transport
 import XCTest
 
 final class HomePodTests: XCTestCase {
@@ -15,6 +17,75 @@ final class HomePodTests: XCTestCase {
         }
         XCTAssertThrowsError(try HomePodEndpoint.unique(named: "Studio", in: [endpoint, endpoint]))
         XCTAssertNil(HomePodDiscovery.localIPv4(Data()))
+    }
+
+    func testExplicitRoomOverridesDefaultAndBlankNeverFallsThrough() throws {
+        XCTAssertEqual(try HomePodSelection.resolve(nil, fallback: "Studio"), "Studio")
+        XCTAssertEqual(try HomePodSelection.resolve("Den", fallback: "Studio"), "Den")
+        XCTAssertThrowsError(try HomePodSelection.resolve(" ", fallback: "Studio"))
+        XCTAssertThrowsError(try HomePodSelection.resolve(nil, fallback: nil))
+        XCTAssertThrowsError(try HomePodSelection.resolve("Desk\nSpeaker", fallback: "Studio"))
+    }
+
+    func testRequireExplicitRemoteIntentAndPreserveMacQueue() async throws {
+        let service = FakeMusicService()
+        let initial = try await service.playerStatus()
+        let songs: Value = .array([.string("fake-song-001")])
+        func call(_ name: String, _ arguments: [String: Value]) async -> CallTool.Result {
+            await ToolDispatcher.execute(params: .init(name: name, arguments: arguments), service: service)
+        }
+        let invalid: [(String, [String: Value])] = [
+            ("homepod_play", ["song_ids": songs]),
+            ("homepod_pause", [:]),
+            ("homepod_pause", ["speaker": .string(" ")]),
+            ("homepod_play", ["song_ids": songs, "use_default": .bool(false)]),
+            ("homepod_play", ["song_ids": songs, "use_default": .bool(true), "speaker": .string("Studio")]),
+            ("homepod_play", ["song_ids": songs, "speaker": .string("Studio"), "position": .string("next")]),
+            ("homepod_play", ["song_ids": songs, "speaker": .string("Studio"), "replace_playing": .string("yes")]),
+            ("queue_play", ["song_ids": songs, "speaker": .string("Studio")]),
+            ("player_control", ["action": .string("play"), "use_default": .bool(true)])
+        ]
+        for (name, arguments) in invalid {
+            let reply = await call(name, arguments)
+            XCTAssertEqual(reply.isError, true, name)
+        }
+        let args: [String: Value] = ["song_ids": songs, "speaker": .string("Studio")]
+        let remote = await call("homepod_play", args)
+        XCTAssertEqual(remote.isError, false)
+        let busy = await call("homepod_play", args)
+        XCTAssertEqual(busy.isError, true)
+        let pause = await call("homepod_pause", ["speaker": .string("Studio")])
+        XCTAssertEqual(pause.isError, false)
+        let after = try await service.playerStatus()
+        XCTAssertEqual(after, initial)
+        XCTAssertFalse(ToolDispatcher.isNowPlayingMutatingTool("homepod_play"))
+        let local = await call("queue_play", ["song_ids": songs])
+        XCTAssertEqual(local.isError, false)
+        let playing = try await service.playerStatus()
+        XCTAssertEqual(playing.state, "playing")
+    }
+
+    func testRemotePlaybackRequiresAccessAndSubscription() async {
+        for service in [FakeMusicService(authorizationStatus: "denied"), FakeMusicService(hasSubscription: false)] {
+            let result = await ToolDispatcher.execute(
+                params: .init(name: "homepod_play", arguments: [
+                    "speaker": .string("Studio"), "song_ids": .array([.string("fake-song-001")])
+                ]), service: service
+            )
+            XCTAssertEqual(result.isError, true)
+        }
+    }
+
+    func testBusySpeakerAndUnsupportedCommands() throws {
+        var state = HomePodState()
+        try state.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        XCTAssertThrowsError(try state.permits(.play(["123"], replace: true)))
+        let supported = F.int(1, 48) + F.int(2, 1) + F.int(17, 3)
+        let active = F.blob(9, state.path) + F.int(6, 1) + F.blob(2, F.blob(1, supported))
+        try state.consume(F(F.envelope(4, 9, active, id: "state")))
+        XCTAssertThrowsError(try state.permits(.play(["123"], replace: false)))
+        try state.permits(.play(["123"], replace: true))
+        XCTAssertThrowsError(try state.permits(.pause))
     }
 
     func testCatalogQueueIsOrderedAndContainsNoLibraryOperation() throws {

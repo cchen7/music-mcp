@@ -141,6 +141,7 @@ public actor MusicKitMusicService: MusicService {
     var sleepTimerDeadline: Date?
     var sleepTimerEndOfTrackSongID: String?
     var sleepTimerTask: Task<Void, Never>?
+    private var controllingHomePod = false
     let webTransport: any AppleMusicWebTransport
     let onAsyncStateChange: (@Sendable () -> Void)?
 
@@ -741,6 +742,32 @@ public actor MusicKitMusicService: MusicService {
             artworkURL: artworkURL,
             musicArtwork: musicArtwork
         )
+    }
+
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+        try await controlHomePod(speaker) {
+            _ = try HomePodEndpoint.catalogQueue(songIDs)
+            try await requireActiveSubscription()
+            let ids = try await resolveCatalogSongs(songIDs: songIDs).map { $0.summary.id }
+            return .play(ids, replace: replacePlaying)
+        }
+    }
+
+    public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
+        try await controlHomePod(speaker) { .pause }
+    }
+
+    private func controlHomePod(_ speaker: String?, operation: () async throws -> HomePodRequest) async throws -> HomePodReceipt {
+        _ = try requireAuthorizedStatus()
+        let name = try HomePodSelection.resolve(speaker, fallback: UserDefaults.standard.string(forKey: HomePodSelection.preferenceKey))
+        guard !controllingHomePod else {
+            throw AgentDJToolError(code: .appUnavailable, message: "Another HomePod request is in progress.",
+                                   hint: "Wait for that request to finish before sending another one.")
+        }
+        controllingHomePod = true
+        defer { controllingHomePod = false }
+        let request = try await operation()
+        return try await request.perform(on: name)
     }
 
     private func resolveCatalogSongs(songIDs: [String]) async throws -> [CachedSong] {

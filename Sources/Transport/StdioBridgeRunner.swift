@@ -90,6 +90,11 @@ public enum ToolDispatcher {
     ) async -> CallTool.Result {
         do {
             let displayClient = ClientDisplayName.format(clientInfo?.name)
+            if params.name != ToolCatalog.homePodPlay.name, params.name != ToolCatalog.homePodPause.name,
+               params.arguments?["speaker"] != nil || params.arguments?["use_default"] != nil {
+                throw AgentDJToolError(code: .invalidArguments, message: "This tool cannot target a HomePod.",
+                                       hint: "Only for explicit HomePod requests, use homepod_play or homepod_pause.")
+            }
             switch params.name {
             case ToolCatalog.catalogSearch.name:
                 let parsed = try parseCatalogSearchArguments(params.arguments)
@@ -159,6 +164,27 @@ public enum ToolDispatcher {
                     limit: parsed.limit
                 )
                 return try encodeSuccess(response)
+
+            case ToolCatalog.homePodPlay.name, ToolCatalog.homePodPause.name:
+                let args = params.arguments ?? [:]
+                let play = params.name == ToolCatalog.homePodPlay.name
+                let allowed = play ? ["speaker", "use_default", "song_ids", "replace_playing"] : ["speaker", "use_default"]
+                let named = args["speaker"]?.stringValue != nil && args["use_default"] == nil
+                let preferred = args["speaker"] == nil && args["use_default"]?.boolValue == true
+                guard args.keys.allSatisfy(allowed.contains),
+                      named || preferred,
+                      args["replace_playing"] == nil || args["replace_playing"]?.boolValue != nil else {
+                    throw AgentDJToolError(code: .invalidArguments, message: "Invalid HomePod arguments.",
+                                           hint: "Specify the exact speaker name or use_default=true, never both.")
+                }
+                let speaker = args["speaker"]?.stringValue
+                if play {
+                    let parsed = try parseQueuePlayArguments(args)
+                    return try encodeSuccess(await service.homePodPlay(
+                        songIDs: parsed.songIDs, speaker: speaker, replacePlaying: args["replace_playing"]?.boolValue ?? false
+                    ))
+                }
+                return try encodeSuccess(await service.homePodPause(speaker: speaker))
 
             case ToolCatalog.queuePlay.name:
                 let parsed = try parseQueuePlayArguments(params.arguments)

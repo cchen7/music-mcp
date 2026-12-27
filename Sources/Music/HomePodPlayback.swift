@@ -4,6 +4,8 @@ import MCPCore
 struct HomePodState {
     static let music = "com.apple.Music"
     private(set) var primary: String?
+    private var playerStates = [String: UInt64]()
+    var hasActivePlayback: Bool { playing || primary.map { playerStates[$0] == 1 } == true }
     private(set) var path = MediaFields.blob(2, MediaFields.str(2, music))
     private(set) var playing = false
     private(set) var paused = false
@@ -34,7 +36,9 @@ struct HomePodState {
             if primary == nil { primary = try message.nested(51)?.nested(1)?.nested(2)?.text(2) }
         case 4, 72:
             guard let state = try message.nested(message.number(1) == 4 ? 9 : 75),
-                  let route = state.bytes(9), try MediaFields(route).nested(2)?.text(2) == Self.music else { return }
+                  let route = state.bytes(9), let bundle = try MediaFields(route).nested(2)?.text(2) else { return }
+            if let value = state.number(6) { playerStates[bundle] = value }
+            guard bundle == Self.music else { return }
             if let value = state.number(6) {
                 playing = value == 1
                 paused = value == 2
@@ -108,5 +112,102 @@ struct HomePodQueue {
 
     func matches(_ ids: [String]) -> Bool {
         entries.count >= ids.count && !ids.isEmpty && zip(entries, ids).allSatisfy { $0.contains($1) }
+    }
+}
+
+public struct HomePodReceipt: Codable, Equatable, Sendable {
+    public let state: String
+    public let resolved_song_ids: [String]
+    public let elapsed_s: Double?
+    public let autoplay: Bool?
+}
+
+extension HomePodState {
+    func permits(_ request: HomePodRequest) throws {
+        guard single else { throw HomePodFailure.grouped }
+        switch request {
+        case .pause:
+            guard primary == Self.music, canPause else { throw HomePodFailure.unsupported }
+        case .play(_, let replace):
+            guard canQueue else { throw HomePodFailure.unsupported }
+            if hasActivePlayback && !replace {
+                throw AgentDJToolError(code: .invalidArguments, message: "The HomePod is already playing.",
+                                       hint: "Only set replace_playing when the user wants to interrupt current playback.")
+            }
+        }
+    }
+}
+
+enum HomePodRequest: Sendable {
+    case play([String], replace: Bool)
+    case pause
+
+    func perform(on speaker: String) async throws -> HomePodReceipt {
+        let endpoint = try await HomePodEndpoint.unique(named: speaker, in: HomePodDiscovery.discover())
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try execute(endpoint) })
+            }
+        }
+    }
+
+    private func execute(_ endpoint: HomePodEndpoint) throws -> HomePodReceipt {
+        var sent = false
+        do {
+            let remote = try HomePodMessages(endpoint)
+            let initial = try remote.queue(length: 1)
+            try remote.playback.permits(self)
+            switch self {
+            case .play(let ids, _):
+                let payload = try HomePodEndpoint.catalogQueue(ids)
+                sent = true
+                try remote.command(48, path: initial.path, playlist: payload)
+                // AutoPlay may extend the tail. Verify the requested prefix and two observations
+                // of the same first track before claiming that the speaker started.
+                var firstPosition: Double?
+                for _ in 0..<7 {
+                    Thread.sleep(forTimeInterval: 1.05)
+                    let queue = try remote.queue(length: ids.count)
+                    let state = remote.playback
+                    guard state.primary == HomePodState.music, state.playing, queue.matches(ids),
+                          let position = queue.position else { firstPosition = nil; continue }
+                    if let start = firstPosition, position > start + 0.1 {
+                        return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: position,
+                                              autoplay: state.autoplay)
+                    }
+                    firstPosition = position
+                }
+            case .pause:
+                if !remote.playback.paused {
+                    sent = true
+                    try remote.command(2, path: initial.path)
+                }
+                for _ in 0..<4 {
+                    Thread.sleep(forTimeInterval: 0.5)
+                    _ = try remote.queue(length: 1)
+                    if remote.playback.paused && remote.playback.primary == HomePodState.music {
+                        return HomePodReceipt(state: "paused", resolved_song_ids: [], elapsed_s: nil, autoplay: nil)
+                    }
+                }
+            }
+            throw HomePodFailure.unconfirmed
+        } catch let error as AgentDJToolError {
+            throw error
+        } catch {
+            if sent {
+                throw AgentDJToolError(code: .upstreamError, message: "HomePod playback change could not be confirmed.",
+                                       hint: "The speaker may already have changed. Check it before retrying. Never fall back to Mac playback.")
+            }
+            let hint: String
+            switch error as? HomePodFailure {
+            case .grouped: hint = "Select a single HomePod outside a group or shared session."
+            case .wrongTarget: hint = "Verify the speaker name and its Apple Music player."
+            case .pairing: hint = "Check AirPlay access for the HomePod. Permanent pairing is not supported."
+            case .unsupported: hint = "The HomePod did not offer the requested Apple Music command."
+            default: hint = "Check that the speaker is on the local network and allows AirPlay control."
+            }
+            throw AgentDJToolError(code: .appUnavailable, message: "No HomePod playback command was sent.", hint: hint)
+        }
     }
 }

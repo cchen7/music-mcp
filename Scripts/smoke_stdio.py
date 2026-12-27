@@ -102,6 +102,8 @@ def main() -> int:
             "top_charts",
             "playlist_tracks",
             "queue_play",
+            "homepod_play",
+            "homepod_pause",
             "collection_play",
             "focus_session",
             "player_status",
@@ -122,7 +124,7 @@ def main() -> int:
             "song_rate",
         }
         assert set(tools.keys()) == expected_all_tools, tools.keys()
-        assert len(tools) == 24
+        assert len(tools) == 26
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
         assert tools["history_recent"]["annotations"]["readOnlyHint"] is True
@@ -178,6 +180,23 @@ def main() -> int:
         song_ids = [item["id"] for item in search_payload["results"][0]["items"]]
         assert len(song_ids) == 2, search_payload
         assert state_file.is_file(), "Expected resident state.json after first tools/call"
+
+        # Verify explicit remote routing without affecting the Mac player or its resource.
+        def remote_call(request_id, name, arguments):
+            return rpc(proc, {
+                "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            })["result"]
+
+        local_before = remote_call(901, "player_status", {})
+        assert remote_call(902, "homepod_play", {"song_ids": song_ids})["isError"]
+        staged = remote_call(903, "homepod_play", {"song_ids": song_ids, "speaker": "Test Speaker"})
+        assert not staged["isError"]
+        assert staged["structuredContent"]["resolved_song_ids"] == song_ids
+        assert staged["structuredContent"]["state"] == "playing"
+        paused = remote_call(904, "homepod_pause", {"speaker": "Test Speaker"})
+        assert paused["structuredContent"]["state"] == "paused"
+        assert remote_call(905, "player_status", {}) == local_before
 
         # 4. queue_play -> enqueues returned song_ids, sets set_title, starts playing & pushes resource notification
         received_notifications = []
