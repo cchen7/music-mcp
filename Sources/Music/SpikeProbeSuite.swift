@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import ApplicationServices
 import Foundation
 import MediaPlayer
 @preconcurrency import MusicKit
@@ -11,6 +12,9 @@ public enum SpikeProbeSuite {
         switch probe {
         case "homepod-discovery":
             raw = await probeHomePodDiscovery()
+
+        case "homepod-music-access":
+            raw = await probeMusicControlAccess()
 
         case "all-safe":
             var sections: [String] = []
@@ -183,6 +187,23 @@ public enum SpikeProbeSuite {
         }
 
         return redactPaths(raw)
+    }
+
+    /// Check the signed app's existing access without launching Music or prompting for permissions.
+    @MainActor
+    private static func probeMusicControlAccess() -> String {
+        let trusted = AXIsProcessTrusted()
+        let flags = "ax_trusted=\(trusted) post_event_preflight=\(CGPreflightPostEventAccess())"
+        guard trusted else { return "\(flags) music_ui=not_checked" }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Music")
+        guard apps.count == 1, let music = apps.first else { return "\(flags) music_ui=no_unique_process" }
+        let app = AXUIElementCreateApplication(music.processIdentifier)
+        var role: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(app, kAXRoleAttribute as CFString, &role)
+        guard result == .success, role as? String == kAXApplicationRole else {
+            return "\(flags) music_ui=unconfirmed ax_result=\(result.rawValue)"
+        }
+        return "\(flags) music_ui=application_role_read"
     }
 
     /// Explicit Debug probe only. No route selection, library access, or playback.
