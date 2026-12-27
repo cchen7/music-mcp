@@ -9,6 +9,29 @@ public enum SpikeProbeSuite {
     public static func run(probe: String) async -> String {
         let raw: String
         switch probe {
+        case "homepod-connect":
+            do {
+                guard let target = ProcessInfo.processInfo.environment["AGENTDJ_TEST_ROOM"] else { return "target_missing" }
+                let endpoint = try await HomePodEndpoint.unique(named: target, in: HomePodDiscovery.discover())
+                let connection = try HomePodMessages(endpoint)
+                let queue = try connection.queue(length: 10)
+                let state = connection.playback
+                raw = "single=\(state.single) appleMusic=\(state.primary == HomePodState.music) tracks=\(queue.entries.count) ids=\(queue.entries.filter { !$0.isEmpty }.count) queue=\(state.canQueue) pause=\(state.canPause) playing=\(state.playing) hasProgress=\(queue.position != nil)"
+            } catch let failure as HomePodFailure {
+                raw = "channel_error=\(failure)"
+            } catch {
+                raw = "channel_error=\(type(of: error))"
+            }
+
+        case "homepod-discovery":
+            do {
+                let found = try await HomePodDiscovery.discover()
+                let target = ProcessInfo.processInfo.environment["AGENTDJ_TEST_ROOM"]
+                raw = "homepods=\(found.count) matches=\(found.filter { $0.name == target }.count)"
+            } catch {
+                raw = "discovery_failed"
+            }
+
         case "all-safe":
             var sections: [String] = []
             for name in [
