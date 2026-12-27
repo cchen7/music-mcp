@@ -49,6 +49,10 @@ precondition(!first.matchesQueued([first.title, "Other Artist — Other Piano"])
 let titleTrack = parseInput(["title": "Piano"])!.songs[0]
 precondition(!titleTrack.matchesQueued(["Piano", "Other Artist"]))
 precondition(first.matchesQueued([first.title, first.artist]))
+precondition(first.matchesQueued([first.title, "Artist · Piano"]))
+precondition(first.matchesQueued([first.title, "Artist — Piano"]))
+precondition(first.matchesQueued([first.title, "Composer — Artist — Piano"]))
+precondition(!first.matchesQueued([first.title, "Artist and Someone Else — Piano"]))
 let tracks = [[first.title, "Artist — Piano"], [second.title, "Artist — Piano"]]
 precondition(Song.queueMatches(tracks, [first, second]))
 precondition(!Song.queueMatches(tracks, [second, first]))

@@ -57,12 +57,15 @@ struct Song: Decodable {
     }
 
     func matchesQueued(_ fields: [String]) -> Bool {
-        // Match the whole artist field, including when the queue displays “Artist — Album”.
+        // Music combines the artist and album with localized punctuation and spacing.
         guard fields.contains(title) else { return false }
         return fields.contains { field in
             guard field != title else { return false }
-            return field == artist || [" — ", " – ", " - ", " · "].contains { separator in
-                field == artist + separator + album || field == album + separator + artist
+            if field == artist { return true }
+            // A classical recording may include a third field for its composer.
+            return [" — ", " – ", " - ", " · "].contains { separator in
+                let parts = field.components(separatedBy: separator)
+                return parts.contains(artist) && parts.contains(album)
             }
         }
     }
@@ -313,7 +316,16 @@ final class MusicWindow {
             guard Route.only(target, in: routes), let top = picker.rows.first else {
                 throw Failure("controller_changed_or_grouped")
             }
-            let item = cells(top).dropFirst().filter { role($0) == "AXStaticText" }.map { string($0, "AXValue") }
+            func snapshot() -> [String] {
+                cells(top).dropFirst().filter { role($0) == "AXStaticText" }
+                    .map { string($0, "AXValue") }.filter { !$0.isEmpty }
+            }
+            // The picker can show a placeholder while fetching an existing remote session.
+            if let pausedItem, pausedItem != snapshot() {
+                _ = wait(2, until: { snapshot() == pausedItem })
+            }
+            let item = snapshot()
+            guard !item.isEmpty else { throw Failure("current_item_unknown") }
             if let pausedItem, pausedItem != item { throw Failure("current_item_changed") }
             pausedItem = item
         }
@@ -336,6 +348,7 @@ final class MusicWindow {
         }
         if original != nil {
             guard wait(5, until: showingTarget) else { throw Failure("remote_not_selected") }
+            Thread.sleep(forTimeInterval: 1.6)
             try verifyTarget()
         }
     }
@@ -401,10 +414,10 @@ final class MusicWindow {
 
     }
 
-    func expectQueue(_ songs: [Song]) throws {
+    func expectQueue(_ songs: [Song], failure: String = "queue_mismatch") throws {
         try withQueue { pane in
             guard wait(4, until: { (try? Song.queueMatches(Queue(pane).rows, songs)) == true }) else {
-                throw Failure("queue_mismatch")
+                throw Failure(failure)
             }
         }
     }
@@ -475,7 +488,7 @@ final class MusicWindow {
         changed = true
         try press(next)
         Thread.sleep(forTimeInterval: 1.5)
-        try expectQueue(Array(request.songs.dropFirst()))
+        try expectQueue(Array(request.songs.dropFirst()), failure: "remaining_queue_mismatch")
         guard try currentMatches(first) else { throw Failure("start_unconfirmed") }
         if paused(), let resume = mini("playbackTransportControl") { try press(resume) }
         func playing() -> Bool {
@@ -532,7 +545,7 @@ final class MusicWindow {
         for song in request.songs.reversed() {
             try playNextMenu(song, insert: true)
             staged.insert(song, at: 0)
-            try expectQueue(staged)
+            try expectQueue(staged, failure: "insert_unconfirmed")
         }
         try start()
         return "playing"
