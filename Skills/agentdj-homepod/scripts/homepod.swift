@@ -73,6 +73,11 @@ struct Song: Decodable {
     static func queueMatches(_ rows: [[String]], _ songs: [Song]) -> Bool {
         rows.count == songs.count && zip(songs, rows).allSatisfy { $0.matchesQueued($1) }
     }
+
+    static func isIdle(_ item: [String]?, queueEmpty: Bool, sliderEnabled: Bool?) -> Bool {
+        // "Not Playing" is also a real track title. A missing slider state is inconclusive.
+        queueEmpty && sliderEnabled == false && (item == ["未在播放"] || item == ["Not Playing"])
+    }
 }
 
 struct Route {
@@ -517,7 +522,8 @@ final class MusicWindow {
         if pausedItem == nil { try verifyTarget() }
         guard paused() else { throw Failure("not_paused") }
         let prior = try withQueue { try Queue($0) }
-        let idle = prior.rows.isEmpty && pausedItem?.contains(where: { ["未在播放", "Not Playing"].contains($0) }) == true
+        let slider = mini("playbackSlider").flatMap { read($0, "AXEnabled") as? Bool }
+        let idle = Song.isIdle(pausedItem, queueEmpty: prior.rows.isEmpty, sliderEnabled: slider)
         if play && !replace && !idle {
             throw Failure("confirm_replacement")
         }
