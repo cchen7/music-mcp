@@ -9,6 +9,9 @@ public enum SpikeProbeSuite {
     public static func run(probe: String) async -> String {
         let raw: String
         switch probe {
+        case "homepod-discovery":
+            raw = await probeHomePodDiscovery()
+
         case "all-safe":
             var sections: [String] = []
             for name in [
@@ -180,6 +183,34 @@ public enum SpikeProbeSuite {
         }
 
         return redactPaths(raw)
+    }
+
+    /// Explicit Debug probe only. No route selection, library access, or playback.
+    /// A missing discovery response can mean the system denied the routing service.
+    @MainActor
+    private static func probeHomePodDiscovery() async -> String {
+        guard let sourceClass = NSClassFromString("MPAVEndpointRoutingDataSource") as? NSObject.Type,
+              ["init", "setDiscoveryMode:", "didReceiveDiscoveryResults", "endpoints"].allSatisfy({
+                  sourceClass.instancesRespond(to: NSSelectorFromString($0))
+              })
+        else { return "endpoint_discovery=unsupported" }
+
+        let source = sourceClass.init()
+        source.setValue(2, forKey: "discoveryMode")
+        defer { source.setValue(0, forKey: "discoveryMode") }
+        do {
+            try await Task.sleep(for: .seconds(5))
+        } catch {
+            return "endpoint_discovery=cancelled"
+        }
+        guard source.value(forKey: "didReceiveDiscoveryResults") as? Bool == true else {
+            return "endpoint_discovery=no_response"
+        }
+        guard let endpoints = source.value(forKey: "endpoints") as? NSDictionary else {
+            return "endpoint_discovery=unknown_format"
+        }
+        // Count all reported endpoints. Their presence alone cannot prove HomePod playback.
+        return "endpoint_discovery=responded endpoint_count=\(endpoints.count)"
     }
 
     private static func probeKeychainReadOnly() -> OSStatus {
