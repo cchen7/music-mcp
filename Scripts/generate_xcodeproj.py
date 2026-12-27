@@ -29,6 +29,7 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A10000000000000000000011 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* Localizable.xcstrings */; };
 		A10000000000000000000012 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* InfoPlist.xcstrings */; };
 		A10000000000000000000013 /* ScreenshotShowcaseExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */; };
+		A10000000000000000000014 /* agentdj-homepod in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* agentdj-homepod */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -46,6 +47,7 @@ PBX_CONTENT = """// !$*UTF8*$!
 		A20000000000000000000012 /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/Localizable.xcstrings; sourceTree = "<group>"; };
 		A20000000000000000000013 /* InfoPlist.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = App/InfoPlist.xcstrings; sourceTree = "<group>"; };
 		A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/ScreenshotShowcaseExporter.swift; sourceTree = "<group>"; };
+		A20000000000000000000015 /* agentdj-homepod */ = {isa = PBXFileReference; lastKnownFileType = folder; path = "Skills/agentdj-homepod"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -72,6 +74,7 @@ PBX_CONTENT = """// !$*UTF8*$!
 				A20000000000000000000010 /* AppLocalization.swift */,
 				A20000000000000000000011 /* GeneralAndAboutSettingsView.swift */,
 				A20000000000000000000014 /* ScreenshotShowcaseExporter.swift */,
+				A20000000000000000000015 /* agentdj-homepod */,
 				A20000000000000000000012 /* Localizable.xcstrings */,
 				A20000000000000000000013 /* InfoPlist.xcstrings */,
 				A20000000000000000000007 /* Assets.xcassets */,
@@ -155,6 +158,7 @@ PBX_CONTENT = """// !$*UTF8*$!
 				A10000000000000000000006 /* Assets.xcassets in Resources */,
 				A10000000000000000000011 /* Localizable.xcstrings in Resources */,
 				A10000000000000000000012 /* InfoPlist.xcstrings in Resources */,
+				A10000000000000000000014 /* agentdj-homepod in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

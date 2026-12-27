@@ -106,11 +106,21 @@ AgentDJ 只住在屏幕右上角的菜单栏里，不占 Dock 栏位置，安装
 
 ---
 
+## 通过 Codex 在 HomePod 上播放
+
+AgentDJ 1.1 随附一个可选的 [Codex 技能](Skills/agentdj-homepod/SKILL.md)。AgentDJ 负责查找 Apple Music 曲目，Codex 借助 Mac「音乐」的「隔空播放 → 切换到」操作一台指定音箱。无需安装第二个 App，原有 MCP 播放工具仍只控制 Mac。
+
+1. 在 Mac 上打开已登录 Apple Music 的「音乐」，保留一个标准窗口。确认目标出现在「切换到」下，并让 Mac 保持为当前控制对象。需要 Apple Music 订阅、Swift 命令行工具和已获辅助功能授权的本机 Codex。
+2. 在 Codex 中指定安装包内的操作指引。例如「请按 `/Applications/AgentDJ.app/Contents/Resources/agentdj-homepod/SKILL.md`，选两首钢琴曲，在名为『书房』的 HomePod 上播放。」
+3. 操作期间请让「音乐」留在前台。工具会打开专辑页，核对音箱及曲目，检查播放进度和剩余曲序，再尝试恢复原控制对象。它不会自动授权、调音量或保存歌单。
+
+这是依赖「音乐」界面布局的实验功能。音箱正在播放、已组播、开启自动连播或无法唯一匹配时，工具会停止。替换暂停内容需要明确同意。中途失败可能留下部分临时队列，请先检查音箱再重试。
+
 ## 🚀 下载与安装
 
 ### 方式一：直接下载 DMG 安装包（推荐）
 
-前往 [**GitHub Releases**](../../releases/latest) 下载最新的 **`AgentDJ-1.0.0.dmg`**（通用架构 `arm64 + x86_64`，已通过 Apple Developer ID 签名与官方公证装订，需 **macOS 14.0+**）：
+前往 [**GitHub Releases**](../../releases/latest) 下载最新发布的 **AgentDJ DMG**（通用架构 `arm64 + x86_64`，经 Apple Developer ID 签名与官方公证装订，需 **macOS 14.0+**）。
 1. 双击打开 `.dmg`，将 **`AgentDJ.app`** 拖入右侧 **`Applications`** 文件夹并启动；
 2. 点开右上角菜单栏中的 **AgentDJ** 图标完成 Apple Music 授权，点击 **「复制设置提示词」** 粘贴给你的 **Codex CLI** 或 **Antigravity CLI（`agy`）** 即可开播。
 
@@ -185,13 +195,23 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 
 ---
 
+## HomePod playback with Codex
+
+AgentDJ 1.1 includes an optional [Codex skill](Skills/agentdj-homepod/SKILL.md). AgentDJ finds songs in the Apple Music catalog. Local Codex controls one named speaker using **AirPlay → Switch To** in Music. Existing MCP playback tools still control the Mac.
+
+Open one standard Music window, sign in with an Apple Music subscription and verify that the speaker appears under Switch To. Start with the Mac selected. You need the Swift command-line tools and a local Codex session with Accessibility permission.
+
+> Follow `/Applications/AgentDJ.app/Contents/Resources/agentdj-homepod/SKILL.md` to play two piano pieces on the HomePod named Studio.
+
+Leave Music in the foreground during setup. The helper opens album pages, checks playback progress and remaining order, then attempts to restore the original controller. It leaves volume and library content alone. This experimental integration depends on the Music UI. It stops on active playback, grouped speakers, AutoPlay or ambiguous matches. Replacing paused content requires explicit permission. Check the speaker before retrying after any partial queue change.
+
 ## 🚀 Quick Start
 
-1. **Download Prebuilt DMG (Recommended)**: Grab **`AgentDJ-1.0.0.dmg`** from [**GitHub Releases**](../../releases/latest) (Universal `arm64 + x86_64`, Apple Developer ID signed & notarized, macOS 14.0+), drag **`AgentDJ.app`** into **`Applications`**, and launch it.
+1. **Download Prebuilt DMG (Recommended)**: Grab the latest **AgentDJ DMG** from [**GitHub Releases**](../../releases/latest) (Universal `arm64 + x86_64`, Apple Developer ID signed & notarized, macOS 14.0+), drag **`AgentDJ.app`** into **`Applications`**, and launch it.
 2. **Or Build from Source**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
    ```bash
    make test
-   make build-release   # or `make dmg` to package build/dmg/AgentDJ-1.0.0.dmg
+   make build-release   # or `make dmg` to package build/dmg/AgentDJ-1.1.0.dmg
    cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
    open /Applications/AgentDJ.app
    ```
