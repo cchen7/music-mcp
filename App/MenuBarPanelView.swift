@@ -967,8 +967,11 @@ private struct HomePodPicker: View {
                     }
                     ForEach(Array(Set(names)).sorted(), id: \.self) { name in
                         let duplicate = names.filter { $0 == name }.count > 1
-                        Text(verbatim: duplicate ? name + strings.tr("（同名）", " (duplicate)") : name)
-                            .tag(name).disabled(duplicate)
+                        let invalid = !HomePodSelection.isSelectable(name)
+                        let suffix = invalid ? strings.tr("（名称无效）", " (invalid name)")
+                            : duplicate ? strings.tr("（同名）", " (duplicate)") : ""
+                        Text(verbatim: name + suffix)
+                            .tag(name).disabled(duplicate || invalid)
                     }
                 }
                 .pickerStyle(.radioGroup)

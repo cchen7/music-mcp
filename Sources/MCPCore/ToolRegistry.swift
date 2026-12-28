@@ -303,6 +303,12 @@ public enum ToolCatalog {
         "description": .string("Use true only if the user explicitly requests HomePod without naming a room. Never infer this from a general music request.")
     ])
 
+    // With oneOf, omitting both or sending both fails validation.
+    private static let homePodTarget: Value = .array([
+        .object(["required": .array([.string("speaker")])]),
+        .object(["required": .array([.string("use_default")])])
+    ])
+
     public static let homePodPlay = Tool(
         name: "homepod_play",
         title: "Play on HomePod",
@@ -323,6 +329,7 @@ public enum ToolCatalog {
                 ])
             ]),
             "required": .array([.string("song_ids")]),
+            "oneOf": homePodTarget,
             "additionalProperties": .bool(false)
         ]),
         annotations: .init(title: "Play on HomePod", readOnlyHint: false, destructiveHint: false,
@@ -335,6 +342,7 @@ public enum ToolCatalog {
         description: "Only for explicit HomePod requests. Pause the selected HomePod's own Apple Music player and verify the result. Use speaker or use_default=true. Does not control Mac audio.",
         inputSchema: .object([
             "type": .string("object"), "properties": .object(["speaker": speakerArgument, "use_default": defaultSpeakerArgument]),
+            "oneOf": homePodTarget,
             "additionalProperties": .bool(false)
         ]),
         annotations: .init(title: "Pause HomePod", readOnlyHint: false, destructiveHint: false,

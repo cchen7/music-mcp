@@ -125,6 +125,11 @@ def main() -> int:
         }
         assert set(tools.keys()) == expected_all_tools, tools.keys()
         assert len(tools) == 26
+        for name in ("homepod_play", "homepod_pause"):
+            schema = tools[name]["inputSchema"]
+            assert schema["oneOf"] == [{"required": ["speaker"]}, {"required": ["use_default"]}]
+            assert schema["additionalProperties"] is False
+            assert schema["properties"]["use_default"]["enum"] == [True]
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
         assert tools["history_recent"]["annotations"]["readOnlyHint"] is True
@@ -190,6 +195,8 @@ def main() -> int:
 
         local_before = remote_call(901, "player_status", {})
         assert remote_call(902, "homepod_play", {"song_ids": song_ids})["isError"]
+        assert remote_call(906, "queue_play", {"song_ids": song_ids, "replace_playing": True})["isError"]
+        assert remote_call(907, "homepod_pause", {"speaker": "Test Speaker ", "use_default": True})["isError"]
         staged = remote_call(903, "homepod_play", {"song_ids": song_ids, "speaker": "Test Speaker"})
         assert not staged["isError"]
         assert staged["structuredContent"]["resolved_song_ids"] == song_ids

@@ -575,13 +575,14 @@ public struct UnconfiguredMusicService: MusicService {
 #if DEBUG
 public actor FakeMusicService: MusicService {
     private var activeSpeakers = Set<String>()
+    private let preferredHomePod: String?
 
     public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
         try requireAuthorized()
         guard hasSubscription else {
             throw AgentDJToolError(code: .noSubscription, message: "Subscription required.", hint: "Check Apple Music.")
         }
-        let name = try HomePodSelection.resolve(speaker, fallback: nil)
+        let name = try HomePodSelection.resolve(speaker, fallback: preferredHomePod)
         guard replacePlaying || !activeSpeakers.contains(name) else {
             throw AgentDJToolError(code: .invalidArguments, message: "Speaker busy.", hint: "Confirm replacement.")
         }
@@ -598,7 +599,7 @@ public actor FakeMusicService: MusicService {
 
     public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
         try requireAuthorized()
-        activeSpeakers.remove(try HomePodSelection.resolve(speaker, fallback: nil))
+        activeSpeakers.remove(try HomePodSelection.resolve(speaker, fallback: preferredHomePod))
         return HomePodReceipt(state: "paused", resolved_song_ids: [], elapsed_s: nil, autoplay: nil)
     }
 
@@ -627,8 +628,10 @@ public actor FakeMusicService: MusicService {
         tracks: [TrackSummary]? = nil,
         authorizationStatus: String = "authorized",
         hasSubscription: Bool = true,
+        preferredHomePod: String? = nil,
         equivalentMap: [String: String] = ["us-song-001": "fake-song-001"]
     ) {
+        self.preferredHomePod = preferredHomePod
         let defaultSongs: [TrackSummary] = [
             TrackSummary(
                 id: "fake-song-001",

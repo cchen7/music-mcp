@@ -25,6 +25,12 @@ final class HomePodTests: XCTestCase {
         XCTAssertThrowsError(try HomePodSelection.resolve(" ", fallback: "Studio"))
         XCTAssertThrowsError(try HomePodSelection.resolve(nil, fallback: nil))
         XCTAssertThrowsError(try HomePodSelection.resolve("Desk\nSpeaker", fallback: "Studio"))
+        for invalid in ["Studio ", " Studio", "Studio\n", "\tStudio", "Studio\u{00a0}"] {
+            XCTAssertFalse(HomePodSelection.isSelectable(invalid))
+            XCTAssertThrowsError(try HomePodSelection.resolve(invalid, fallback: "Studio"))
+            XCTAssertThrowsError(try HomePodSelection.resolve(nil, fallback: invalid))
+        }
+        XCTAssertEqual(try HomePodSelection.resolve("North Studio", fallback: nil), "North Studio")
     }
 
     func testRequireExplicitRemoteIntentAndPreserveMacQueue() async throws {
@@ -43,6 +49,8 @@ final class HomePodTests: XCTestCase {
             ("homepod_play", ["song_ids": songs, "speaker": .string("Studio"), "position": .string("next")]),
             ("homepod_play", ["song_ids": songs, "speaker": .string("Studio"), "replace_playing": .string("yes")]),
             ("queue_play", ["song_ids": songs, "speaker": .string("Studio")]),
+            ("queue_play", ["song_ids": songs, "replace_playing": .bool(true)]),
+            ("player_control", ["action": .string("play"), "replace_playing": .bool(false)]),
             ("player_control", ["action": .string("play"), "use_default": .bool(true)])
         ]
         for (name, arguments) in invalid {
@@ -63,6 +71,40 @@ final class HomePodTests: XCTestCase {
         XCTAssertEqual(local.isError, false)
         let playing = try await service.playerStatus()
         XCTAssertEqual(playing.state, "playing")
+    }
+
+    func testPreferredRoomAcrossReloadClearAndRegularMacRequests() async throws {
+        // Round-trip the AppStorage key in isolated property-list fixtures, without accessing real preferences.
+        let key = HomePodSelection.preferenceKey
+        func restart(_ values: [String: String]) throws -> FakeMusicService {
+            let data = try PropertyListEncoder().encode(values)
+            let reloaded = try PropertyListDecoder().decode([String: String].self, from: data)
+            return FakeMusicService(preferredHomePod: reloaded[key])
+        }
+        let ids: Value = .array([.string("fake-song-001")])
+        let useDefault = CallTool.Parameters(name: "homepod_play", arguments: ["song_ids": ids, "use_default": .bool(true)])
+        let service = try restart([key: "Studio"])
+        let local = await ToolDispatcher.execute(params: .init(name: "queue_play", arguments: ["song_ids": ids]), service: service)
+        XCTAssertEqual(local.isError, false)
+        let before = try await service.playerStatus()
+        XCTAssertEqual(before.state, "playing")
+        let played = await ToolDispatcher.execute(params: useDefault, service: service)
+        XCTAssertEqual(played.isError, false)
+        let sameRoom = await ToolDispatcher.execute(
+            params: .init(name: "homepod_play", arguments: ["song_ids": ids, "speaker": .string("Studio")]), service: service
+        )
+        XCTAssertEqual(sameRoom.isError, true)
+        let paused = await ToolDispatcher.execute(
+            params: .init(name: "homepod_pause", arguments: ["use_default": .bool(true)]), service: service
+        )
+        XCTAssertEqual(paused.isError, false)
+        let after = try await service.playerStatus()
+        XCTAssertEqual(after, before)
+        for values in [[key: ""], [:], [key: "Studio "]] {
+            let cleared = try restart(values)
+            let rejected = await ToolDispatcher.execute(params: useDefault, service: cleared)
+            XCTAssertEqual(rejected.isError, true)
+        }
     }
 
     func testRemotePlaybackRequiresAccessAndSubscription() async {

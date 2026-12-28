@@ -9,10 +9,15 @@ public enum HomePodSelection {
         try await HomePodDiscovery.discover().map(\.name)
     }
 
+    // A Bonjour instance name is an identity, not a search string. Never trim it into another room.
+    public static func isSelectable(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 63 &&
+            name == name.trimmingCharacters(in: .whitespacesAndNewlines) &&
+            !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+
     static func resolve(_ requested: String?, fallback: String?) throws -> String {
-        guard let name = (requested ?? fallback)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty, name.utf8.count <= 63,
-              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+        guard let name = requested ?? fallback, isSelectable(name) else {
             throw AgentDJToolError(code: .invalidArguments, message: "An exact HomePod name is required.",
                                    hint: "Specify speaker, or choose a default in AgentDJ and explicitly pass use_default=true.")
         }
@@ -26,7 +31,7 @@ struct HomePodEndpoint: Equatable, Sendable {
     let port: Int
 
     static func unique(named name: String, in endpoints: [Self]) throws -> Self {
-        let matches = endpoints.filter { $0.name == name }
+        let matches = endpoints.filter { $0.name == name && HomePodSelection.isSelectable($0.name) }
         guard matches.count == 1 else {
             throw AgentDJToolError(
                 code: .notFound,

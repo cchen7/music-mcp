@@ -13,6 +13,43 @@ final class InternalChannelTests: XCTestCase {
         return base
     }
 
+    func testNewBridgeDoesNotForwardRemoteRequestsToOlderResident() async throws {
+        let dir = try makeShortTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let service = FakeMusicService()
+        let server = try InternalChannelServer(directoryURL: dir, service: service)
+        try server.start()
+        defer { server.stop() }
+        let client = InternalChannelClient(directoryURL: dir)
+        let current = try client.readStateFile()
+        let old = ChannelStateFile(socketPath: current.socketPath, pid: current.pid, version: "1.0.0",
+                                   executablePath: current.executablePath, token: current.token)
+        try JSONEncoder().encode(old).write(to: server.stateFileURL)
+        let launcher = ResidentAutoLauncher(directoryURL: dir) { XCTFail("Do not start a second resident") }
+        let before = try await service.playerStatus()
+        let ids: Value = .array([.string("fake-song-001")])
+        let cases: [(String, [String: Value], String)] = [
+            ("homepod_play", ["song_ids": ids, "speaker": .string("Studio")], "APP_UNAVAILABLE"),
+            ("homepod_pause", ["use_default": .bool(true)], "APP_UNAVAILABLE"),
+            ("queue_play", ["song_ids": ids, "replace_playing": .bool(true)], "INVALID_ARGUMENTS"),
+            ("queue_play", ["song_ids": ids, "speaker": .string("Studio")], "INVALID_ARGUMENTS"),
+            ("player_control", ["action": .string("pause"), "use_default": .bool(true)], "INVALID_ARGUMENTS")
+        ]
+        for (name, args, expected) in cases {
+            let response = await launcher.ensureRunningAndCall(params: .init(name: name, arguments: args), clientInfo: nil)
+            XCTAssertEqual(response.isError, true)
+            guard case .text(let text, _, _) = response.content.first else { return XCTFail("Missing error") }
+            XCTAssertTrue(text.contains(expected))
+            if expected == "APP_UNAVAILABLE" { XCTAssertTrue(text.contains("Quit")) }
+        }
+        let calls = await server.recentHandshakesSnapshot()
+        XCTAssertTrue(calls.isEmpty)
+        let after = try await service.playerStatus()
+        XCTAssertEqual(after, before)
+        let status = await launcher.ensureRunningAndCall(params: .init(name: "player_status"), clientInfo: nil)
+        XCTAssertEqual(status.isError, false)
+    }
+
     func testConstantTimeTokenComparison() throws {
         let token = try ConstantTime.generateToken256Hex()
         XCTAssertEqual(token.count, 64, "256-bit hex token must be 64 hex chars")
