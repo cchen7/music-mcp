@@ -11,7 +11,7 @@
 
 ![macOS 14.0+](https://img.shields.io/badge/macOS-14.0%2B-111827?style=flat-square&logo=apple)
 ![Swift 6](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)
-![MCP Stdio](https://img.shields.io/badge/MCP-26%20Tools%20%C2%B7%203%20Prompts%20%C2%B7%201%20Resource-6E56CF?style=flat-square)
+![MCP Stdio](https://img.shields.io/badge/MCP-27%20Tools%20%C2%B7%203%20Prompts%20%C2%B7%201%20Resource-6E56CF?style=flat-square)
 ![Zero Open Ports](https://img.shields.io/badge/Network-Zero%20Open%20Ports-10B981?style=flat-square)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
@@ -94,7 +94,7 @@ AgentDJ 常驻屏幕右上角的菜单栏，不占 Dock 栏位置。
 
 ---
 
-## 在 HomePod 独立播放（1.1.0）
+## 在 HomePod 独立播放（1.1.1）
 
 **普通点歌和暂停始终控制 Mac。** 要在音箱上播放，可以对 Codex 说「选 8 首晚餐爵士，按顺序在书房的 HomePod 播放」。音箱会自行从 Apple Music 取流，Mac 休眠后仍可继续播放。
 
@@ -104,7 +104,18 @@ AgentDJ 常驻屏幕右上角的菜单栏，不占 Dock 栏位置。
 
 投送会替换目标音箱的临时队列，不会保存资料库歌单。启用自动连播时，音箱可能在队尾追加推荐内容。若已有音乐在播，需明确要求替换。当前仅支持本地 IPv4 网络中可唯一识别、允许临时连接的单台 HomePod，暂不支持多房间、立体声组合或共享会话。设备名、分组或播放结果无法确认时，请先检查音箱，避免重复投送。
 
-调用方用 `catalog_search` 选择可播歌曲，向 `homepod_play` 传入有序的 `song_ids`（1–50 首）。两项 HomePod 工具都要求传入 `speaker` 或 `use_default: true`，二者选一。只有用户明确允许打断现有播放时才传 `replace_playing: true`。菜单栏播放状态、`player_status` 和 `queue_get` 仍对应 Mac。
+调用方用 `catalog_search` 选择可播歌曲，向 `homepod_play` 传入有序的 `song_ids`（1–50 首）。三项 HomePod 工具都要求传入 `speaker` 或 `use_default: true`，二者选一。只有用户明确允许打断现有播放时才传 `replace_playing: true`。菜单栏播放状态、`player_status` 和 `queue_get` 仍对应 Mac。
+
+**音量控制**（1.1.1）
+
+| 对 Codex 说 | 行为 |
+| --- | --- |
+| 在书房 HomePod 放钢琴曲，音量 50 | `homepod_play` 传入 `volume: 50`，回读确认后才投送。省略时不改音量。 |
+| 书房 HomePod 音量多少 | `homepod_volume` 只传目标，查询当前音量。 |
+| 把书房 HomePod 音量调到 40% | 传入 `volume: 40`，不切歌。 |
+| 把书房 HomePod 调低 5 个百分点 | 传入 `delta: -5`，例如从 40% 调到 35%。 |
+
+`volume` 为 0–100 的整数百分比。`delta` 为 −100 至 100 的非零整数百分点，调节结果限制在 0–100。两者互斥。单独控制音量返回 `volume_confirmed` 和实测的 `volume`。不改变静音开关或 Mac 音量。音量确认后若播放失败，已调音量可能保留。结果不明时先查询，不要重复调节。
 
 音箱名需精确匹配，不能带首尾空白。升级后若提示版本不一致，请先退出正在运行的菜单栏实例，打开新版 AgentDJ 并重新连接 AI 客户端。
 
@@ -116,12 +127,12 @@ AgentDJ 常驻屏幕右上角的菜单栏，不占 Dock 栏位置。
 
 该功能通过 Swift 实现，使用非公开的设备控制协议，兼容性可能随系统更新而变化。无需辅助功能权限、Node 或 Bun。[第三方许可](App/ThirdPartyNotices.txt)
 
-## 🧩 MCP 能力全景（26 Tools · 3 Prompts · 1 Resource）
+## 🧩 MCP 能力全景（27 Tools · 3 Prompts · 1 Resource）
 
 | 分层 | 类别 | 包含工具 / 资源 |
 | :--- | :--- | :--- |
 | **T0**（基础曲库与播放） | 曲库探索（5） | `catalog_search`（并发多词搜索，无订阅可用）· `artist_details` · `album_tracks` · `top_charts` · `playlist_tracks` |
-| **T0**（明确请求 HomePod） | 单台音箱（2） | `homepod_play`（下发有序曲目并验证）· `homepod_pause`（暂停并验证） |
+| **T0**（明确请求 HomePod） | 单台音箱（3） | `homepod_play`（下发有序曲目并验证）· `homepod_pause`（暂停并验证）· `homepod_volume`（查询或调节音量） |
 | **T0**（队列与控制） | 播放编排（11） | `focus_session`（一键定时专注歌单）· `queue_play` · `collection_play` · `player_status` · `queue_get` · `queue_edit` · `player_control` · `player_seek` · `sleep_timer` · `player_modes` · `set_title` |
 | **T1**（需开启资料库共享） | 历史与资料库只读（4） | `history_recent` · `history_top` · `library_search` · `library_playlists` |
 | **T2**（需开启资料库修改） | 增量写入，永不删除（4） | `playlist_create` · `playlist_append` · `library_add` · `song_rate` |
@@ -208,13 +219,17 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 
 ---
 
-## HomePod playback in 1.1.0
+## HomePod playback in 1.1.1
 
 **General play and pause requests always control the Mac.** Try “Pick eight dinner jazz tracks and play them on the HomePod named Studio.” The speaker streams from Apple Music and can keep playing while the Mac sleeps.
 
 Use an active Apple Music subscription and one HomePod on the same local IPv4 network. Allow Local Network access for AgentDJ. Optionally select a default using the HomePod icon in the menu bar panel. This preference stays on the Mac and only applies to explicit HomePod requests. If you specify another speaker, name it again when pausing.
 
-Send 1–50 ordered catalog song IDs to `homepod_play`. Both `homepod_play` and `homepod_pause` require either `speaker` or `use_default: true`. Use `replace_playing: true` only with explicit permission to interrupt playback. A new selection replaces the temporary queue. AutoPlay may append recommendations. Library playlists and Mac playback are unchanged.
+Send 1–50 ordered catalog song IDs to `homepod_play`. All three HomePod tools require either `speaker` or `use_default: true`. Use `replace_playing: true` only with explicit permission to interrupt playback. A new selection replaces the temporary queue. AutoPlay may append recommendations. Library playlists and Mac playback are unchanged.
+
+**Volume in 1.1.1.** Try “Play piano music on the Studio HomePod at 50%.” Pass `volume: 50` directly to `homepod_play` to verify the requested level before starting the queue. Omit it to leave the volume unchanged.
+
+Use `homepod_volume` with the target alone to read the level. Supply either `volume` (0–100) or `delta` (nonzero, −100 to 100 percentage points) as an integer. Relative changes stop at 0 and 100. The result includes `volume_confirmed` and the measured `volume`. This does not change the queue, mute switch or Mac volume. If playback fails, the volume change may still apply. Check the current level before adjusting again.
 
 Match the speaker name exactly, without surrounding whitespace. After an upgrade, quit the old menu bar app, open the new version and reconnect the AI client if the bridge reports a version mismatch.
 
@@ -228,7 +243,7 @@ The speaker must allow temporary connections. Group playback, stereo pairs and s
 2. **Or Build from Source**: Create a local `Config/Local.xcconfig` (gitignored) with your Apple Developer Team ID and a Bundle ID with **MusicKit App Service** enabled, then run:
    ```bash
    make test
-   make build-release   # or `make dmg` to package build/dmg/AgentDJ-1.1.0.dmg
+   make build-release   # or `make dmg` to package build/dmg/AgentDJ-1.1.1.dmg
    cp -R build/DerivedData/Build/Products/Release/AgentDJ.app /Applications/AgentDJ.app
    open /Applications/AgentDJ.app
    ```

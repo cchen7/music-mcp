@@ -2,10 +2,25 @@ import Foundation
 import MCP
 import MCPCore
 import Music
-import Transport
+@testable import Transport
 import XCTest
 
 final class InternalChannelTests: XCTestCase {
+    func testMissingHomePodReplyOnlyWarnsAboutRequestedChanges() throws {
+        func failure(_ name: String, _ args: [String: Value]) -> AgentDJToolError? {
+            ResidentAutoLauncher.homePodChannelFailure(.init(name: name, arguments: args))
+        }
+        let read = try XCTUnwrap(failure("homepod_volume", ["speaker": .string("Studio")]))
+        XCTAssertEqual(read.code, .appUnavailable)
+        XCTAssertTrue(read.message.contains("read"))
+        XCTAssertEqual(failure("homepod_volume", ["delta": .int(-1)]), .unconfirmedHomePodVolume)
+        XCTAssertEqual(failure("homepod_volume", ["volume": .int(0)]), .unconfirmedHomePodVolume)
+        let combined = try XCTUnwrap(failure("homepod_play", ["volume": .int(50)]))
+        XCTAssertTrue(combined.message.contains("volume and playback"))
+        XCTAssertEqual(failure("homepod_play", [:]), .unconfirmedHomePod)
+        XCTAssertNil(failure("queue_play", [:]))
+    }
+
     private func makeShortTempDir() throws -> URL {
         let base = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("adj-\(UUID().uuidString.prefix(8))", isDirectory: true)
@@ -31,6 +46,9 @@ final class InternalChannelTests: XCTestCase {
         let cases: [(String, [String: Value], String)] = [
             ("homepod_play", ["song_ids": ids, "speaker": .string("Studio")], "APP_UNAVAILABLE"),
             ("homepod_pause", ["use_default": .bool(true)], "APP_UNAVAILABLE"),
+            ("homepod_volume", ["speaker": .string("Studio"), "delta": .int(-1)], "APP_UNAVAILABLE"),
+            ("homepod_play", ["song_ids": ids, "speaker": .string("Studio"), "volume": .int(50)], "APP_UNAVAILABLE"),
+            ("queue_play", ["song_ids": ids, "volume": .int(50)], "INVALID_ARGUMENTS"),
             ("queue_play", ["song_ids": ids, "replace_playing": .bool(true)], "INVALID_ARGUMENTS"),
             ("queue_play", ["song_ids": ids, "speaker": .string("Studio")], "INVALID_ARGUMENTS"),
             ("player_control", ["action": .string("pause"), "use_default": .bool(true)], "INVALID_ARGUMENTS")

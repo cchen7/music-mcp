@@ -799,6 +799,23 @@ public struct ResidentAutoLauncher: Sendable {
         self.launchHandler = launchHandler
     }
 
+    /// A lost IPC reply cannot distinguish a failed command from a completed one.
+    static func homePodChannelFailure(_ params: CallTool.Parameters) -> AgentDJToolError? {
+        let hasVolume = params.arguments?["volume"] != nil
+        switch params.name {
+        case ToolCatalog.homePodVolume.name:
+            if hasVolume || params.arguments?["delta"] != nil { return .unconfirmedHomePodVolume }
+            return AgentDJToolError(code: .appUnavailable, message: "Could not read HomePod volume.",
+                                    hint: "Reconnect AgentDJ and check the speaker.")
+        case ToolCatalog.homePodPlay.name where hasVolume:
+            return AgentDJToolError(code: .upstreamError, message: "HomePod volume and playback are unconfirmed.",
+                                    hint: "Check the speaker and query its volume. Do not automatically retry or switch to Mac playback.")
+        case ToolCatalog.homePodPlay.name, ToolCatalog.homePodPause.name:
+            return .unconfirmedHomePod
+        default: return nil
+        }
+    }
+
     public func ensureRunningAndCall(
         params: CallTool.Parameters,
         clientInfo: Client.Info?
@@ -837,8 +854,8 @@ public struct ResidentAutoLauncher: Sendable {
         do {
             return try client.callTool(params: params, clientInfo: clientInfo)
         } catch {
-            if params.name == ToolCatalog.homePodPlay.name || params.name == ToolCatalog.homePodPause.name {
-                return AgentDJToolError.unconfirmedHomePod.toCallToolResult()
+            if let failure = Self.homePodChannelFailure(params) {
+                return failure.toCallToolResult()
             }
             return AgentDJToolError(
                 code: .appUnavailable,

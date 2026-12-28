@@ -104,6 +104,7 @@ def main() -> int:
             "queue_play",
             "homepod_play",
             "homepod_pause",
+            "homepod_volume",
             "collection_play",
             "focus_session",
             "player_status",
@@ -124,12 +125,16 @@ def main() -> int:
             "song_rate",
         }
         assert set(tools.keys()) == expected_all_tools, tools.keys()
-        assert len(tools) == 26
-        for name in ("homepod_play", "homepod_pause"):
+        assert len(tools) == 27
+        for name in ("homepod_play", "homepod_pause", "homepod_volume"):
             schema = tools[name]["inputSchema"]
             assert schema["oneOf"] == [{"required": ["speaker"]}, {"required": ["use_default"]}]
             assert schema["additionalProperties"] is False
             assert schema["properties"]["use_default"]["enum"] == [True]
+        for name in ("homepod_play", "homepod_volume"):
+            level = tools[name]["inputSchema"]["properties"]["volume"]
+            assert (level["type"], level["minimum"], level["maximum"]) == ("integer", 0, 100)
+        assert tools["homepod_volume"]["annotations"]["idempotentHint"] is False
         assert tools["catalog_search"]["annotations"]["readOnlyHint"] is True
         assert tools["queue_get"]["annotations"]["readOnlyHint"] is True
         assert tools["history_recent"]["annotations"]["readOnlyHint"] is True
@@ -197,10 +202,17 @@ def main() -> int:
         assert remote_call(902, "homepod_play", {"song_ids": song_ids})["isError"]
         assert remote_call(906, "queue_play", {"song_ids": song_ids, "replace_playing": True})["isError"]
         assert remote_call(907, "homepod_pause", {"speaker": "Test Speaker ", "use_default": True})["isError"]
-        staged = remote_call(903, "homepod_play", {"song_ids": song_ids, "speaker": "Test Speaker"})
+        target = {"speaker": "Test Speaker"}
+        assert remote_call(908, "homepod_volume", {**target, "delta": 1, "volume": 50})["isError"]
+        assert remote_call(909, "queue_play", {"song_ids": song_ids, "volume": 50})["isError"]
+        staged = remote_call(903, "homepod_play", {"song_ids": song_ids, **target, "volume": 50})
         assert not staged["isError"]
         assert staged["structuredContent"]["resolved_song_ids"] == song_ids
         assert staged["structuredContent"]["state"] == "playing"
+        assert staged["structuredContent"]["volume"] == 50
+        assert remote_call(910, "homepod_volume", {**target, "delta": -1})["structuredContent"]["volume"] == 49
+        assert remote_call(911, "homepod_volume", target)["structuredContent"]["volume"] == 49
+        assert remote_call(912, "homepod_volume", {**target, "volume": 50})["structuredContent"]["volume"] == 50
         paused = remote_call(904, "homepod_pause", {"speaker": "Test Speaker"})
         assert paused["structuredContent"]["state"] == "paused"
         assert remote_call(905, "player_status", {}) == local_before

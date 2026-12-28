@@ -215,7 +215,8 @@ public protocol MusicService: Sendable {
         clientName: String?
     ) async throws -> CollectionPlayResponse
 
-    func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt
+    func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool, volume: Int?) async throws -> HomePodReceipt
+    func homePodVolume(speaker: String?, change: HomePodVolume) async throws -> HomePodReceipt
     func homePodPause(speaker: String?) async throws -> HomePodReceipt
     func playerStatus() async throws -> PlayerStatusSnapshot
 
@@ -252,7 +253,11 @@ public protocol MusicService: Sendable {
 }
 
 extension MusicService {
-    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+    public func homePodVolume(speaker: String?, change: HomePodVolume) async throws -> HomePodReceipt {
+        throw AgentDJToolError(code: .appUnavailable, message: "HomePod volume is unavailable.", hint: "Check AgentDJ setup.")
+    }
+
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool, volume: Int?) async throws -> HomePodReceipt {
         throw AgentDJToolError(code: .appUnavailable, message: "HomePod playback is unavailable.", hint: "Check AgentDJ setup.")
     }
 
@@ -575,9 +580,18 @@ public struct UnconfiguredMusicService: MusicService {
 #if DEBUG
 public actor FakeMusicService: MusicService {
     private var activeSpeakers = Set<String>()
+    private var volumes = [String: Int]()
     private let preferredHomePod: String?
 
-    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+    public func homePodVolume(speaker: String?, change: HomePodVolume) async throws -> HomePodReceipt {
+        try requireAuthorized()
+        let name = try HomePodSelection.resolve(speaker, fallback: preferredHomePod)
+        let level = try change.target(from: volumes[name] ?? 30)
+        if change != .read { volumes[name] = level }
+        return HomePodReceipt(volume: level)
+    }
+
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool, volume: Int? = nil) async throws -> HomePodReceipt {
         try requireAuthorized()
         guard hasSubscription else {
             throw AgentDJToolError(code: .noSubscription, message: "Subscription required.", hint: "Check Apple Music.")
@@ -593,8 +607,9 @@ public actor FakeMusicService: MusicService {
             }
             return mapped
         }
+        if let volume { volumes[name] = try HomePodVolume.set(volume).target(from: volumes[name] ?? 30) }
         activeSpeakers.insert(name)
-        return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: 1, autoplay: false)
+        return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: 1, autoplay: false, volume: volume)
     }
 
     public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
