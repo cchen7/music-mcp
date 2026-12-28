@@ -74,12 +74,14 @@ final class HomePodTests: XCTestCase {
     }
 
     func testPreferredRoomAcrossReloadClearAndRegularMacRequests() async throws {
-        // Round-trip the AppStorage key in isolated property-list fixtures, without accessing real preferences.
+        // Reload the AppStorage preference into a fresh, volatile defaults domain per launch.
         let key = HomePodSelection.preferenceKey
         func restart(_ values: [String: String]) throws -> FakeMusicService {
             let data = try PropertyListEncoder().encode(values)
             let reloaded = try PropertyListDecoder().decode([String: String].self, from: data)
-            return FakeMusicService(preferredHomePod: reloaded[key])
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: "AgentDJ.tests." + UUID().uuidString))
+            defaults.setVolatileDomain(reloaded, forName: UserDefaults.argumentDomain)
+            return FakeMusicService(preferredHomePod: HomePodSelection.storedName(in: defaults))
         }
         let ids: Value = .array([.string("fake-song-001")])
         let useDefault = CallTool.Parameters(name: "homepod_play", arguments: ["song_ids": ids, "use_default": .bool(true)])
@@ -229,14 +231,120 @@ final class HomePodTests: XCTestCase {
         try state.consume(F(F.envelope(46, 50, otherClient, id: "primary")))
         XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
         let route = F.blob(2, F.str(2, "other.player"))
-        for value: UInt64 in [0, 1] {
+        for value: UInt64 in [0, 1, 4, 5, 99] {
             try state.consume(F(F.envelope(4, 9, F.blob(9, route) + F.int(6, value), id: "busy")))
             XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
         }
         try state.permits(.play(["101"], replace: true))
         try state.consume(F(F.envelope(4, 9, F.blob(9, route) + F.int(6, 2), id: "paused")))
         try state.permits(.play(["101"], replace: false))
+        try state.consume(F(F.envelope(4, 9, F.blob(9, route) + F.int(6, 3), id: "stopped")))
+        try state.permits(.play(["101"], replace: false))
         XCTAssertThrowsError(try state.permits(.pause))
+    }
+
+    func testSameBundleDifferentPlayersCannotReplaceEachOther() throws {
+        var state = HomePodState()
+        let client = F.blob(2, F.str(2, HomePodState.music))
+        let a = client + F.blob(3, F.str(1, "A"))
+        let b = client + F.blob(3, F.str(1, "B"))
+        try state.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        try state.consume(F(F.envelope(47, 51, F.blob(1, a), id: "active")))
+        let capability = F.blob(1, F.int(1, 48) + F.int(2, 1) + F.int(17, 3))
+        try state.consume(F(F.envelope(72, 75, F.blob(9, client) + F.blob(2, capability), id: "capabilities")))
+        try state.consume(F(F.envelope(4, 9, F.blob(9, a) + F.int(6, 1), id: "playing")))
+        XCTAssertTrue(state.canQueue)
+        XCTAssertThrowsError(try state.consume(F(F.envelope(4, 9, F.blob(9, b) + F.int(6, 2), id: "other"))))
+        XCTAssertTrue(state.playing)
+        XCTAssertFalse(state.paused)
+        XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
+        XCTAssertThrowsError(try state.consume(F(F.envelope(47, 51, F.blob(1, b), id: "changed"))))
+        XCTAssertThrowsError(try HomePodQueue(F(F.blob(9, a) + F.blob(3, F.blob(5, b)))))
+        let mismatched = try HomePodQueue(F(F.blob(9, b) + F.blob(3, F.blob(5, b))))
+        XCTAssertThrowsError(try state.verify(mismatched.player))
+    }
+
+    func testMidSessionGroupAndSharedQueueStopControl() throws {
+        var initial = HomePodState()
+        try initial.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        XCTAssertTrue(initial.single)
+        let outputs = F.blob(1, Data()) + F.blob(1, Data())
+        for message in [F.envelope(37, 20, F.blob(28, Data()), id: "group"),
+                        F.envelope(65, 69, outputs, id: "outputs")] {
+            var state = initial
+            XCTAssertThrowsError(try state.consume(F(message))) { XCTAssertEqual($0 as? HomePodFailure, .grouped) }
+            XCTAssertFalse(state.single)
+            XCTAssertThrowsError(try state.permits(.play(["101"], replace: true)))
+        }
+        let path = initial.path
+        let shared = F.blob(3, F.blob(5, path) + F.blob(8, Data()))
+        XCTAssertThrowsError(try HomePodQueue(F(F.blob(9, path) + shared))) {
+            XCTAssertEqual($0 as? HomePodFailure, .grouped)
+        }
+    }
+
+    func testClockAndDuplicateMetadataCannotProveProgress() throws {
+        var state = HomePodState()
+        let path = state.path
+        try state.consume(F(F.envelope(47, 51, F.blob(1, path), id: "music")))
+        try state.consume(F(F.envelope(4, 9, F.blob(9, path) + F.int(6, 1), id: "playing")))
+        var progress = HomePodProgress(ids: ["101"])
+        let rate = F.encoded(39 * 8 + 5) + Data.integer(Float(1).bitPattern.littleEndian)
+        let timestamp = Date().timeIntervalSinceReferenceDate - 30
+        func sample(_ seconds: Double) throws -> HomePodQueue {
+            let metadata = F.int(54, 101) + F.double(35, seconds) + F.double(74, timestamp) + rate
+            let item = F.blob(2, F.blob(2, metadata))
+            return try HomePodQueue(F(F.blob(9, path) + F.blob(3, F.blob(5, path) + item)))
+        }
+        let original = try sample(5)
+        XCTAssertEqual(original.position, 5)
+        XCTAssertNil(progress.observe(original, state: state))
+        XCTAssertNil(progress.observe(try sample(5), state: state))
+        XCTAssertEqual(progress.observe(try sample(6), state: state), 6)
+    }
+
+    func testQueueReceiptRequiresFreshPlayerStateButDoesNotInventProgress() throws {
+        var state = HomePodState()
+        let path = state.path
+        try state.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        try state.consume(F(F.envelope(47, 51, F.blob(1, path), id: "primary")))
+        let playing = try F(F.envelope(4, 9, F.blob(9, path) + F.int(6, 1), id: "playing"))
+        try state.consume(playing)
+        try state.beginCommand(on: HomePodPlayer(path))
+        XCTAssertFalse(state.playing)
+        func sample(_ id: UInt64, _ position: Double?) throws -> HomePodQueue {
+            let fields = F.int(54, id) + (position.map { F.double(35, $0) } ?? Data())
+            let queue = F.blob(5, path) + F.blob(2, F.blob(2, fields))
+            return try HomePodQueue(F(F.blob(9, path) + F.blob(3, queue)))
+        }
+        let first = try sample(101, 0)
+        var monitor = HomePodProgress(ids: ["101"])
+        for _ in 0..<3 { XCTAssertNil(monitor.receipt(for: first, state: state)) }
+        try state.consume(playing)
+        XCTAssertNil(monitor.receipt(for: first, state: state))
+        XCTAssertNil(monitor.receipt(for: first, state: state))
+        XCTAssertNil(monitor.receipt(for: try sample(202, 2), state: state))
+        XCTAssertNil(monitor.receipt(for: first, state: state))
+        XCTAssertNil(monitor.receipt(for: first, state: state))
+        let partial = try XCTUnwrap(monitor.receipt(for: first, state: state))
+        XCTAssertEqual(partial.state, "queue_confirmed")
+        XCTAssertEqual(partial.speaker_state, "playing")
+        XCTAssertEqual(partial.message, "已投送，音箱报告播放中，进度未确认")
+        XCTAssertEqual(partial.progress_verified, false)
+        XCTAssertNil(partial.elapsed_s)
+        let json = try JSONEncoder().encode(partial)
+        XCTAssertFalse(String(decoding: json, as: UTF8.self).contains("elapsed_s"))
+        var missing = HomePodProgress(ids: ["101"])
+        let bare = try sample(101, nil)
+        XCTAssertNil(missing.receipt(for: bare, state: state))
+        XCTAssertNil(missing.receipt(for: bare, state: state))
+        XCTAssertEqual(missing.receipt(for: bare, state: state)?.state, "queue_confirmed")
+        var live = HomePodProgress(ids: ["101"])
+        XCTAssertNil(live.receipt(for: first, state: state))
+        let progressed = try XCTUnwrap(live.receipt(for: sample(101, 2), state: state))
+        XCTAssertEqual(progressed.state, "playing")
+        XCTAssertEqual(progressed.progress_verified, true)
+        XCTAssertEqual(progressed.elapsed_s, 2)
     }
 
     func testReadbackRequiresMusicPlayerAndExactPrefix() throws {
@@ -247,6 +355,9 @@ final class HomePodTests: XCTestCase {
         XCTAssertTrue(readback.matches(["101", "202"]))
         XCTAssertFalse(readback.matches(["202", "101"]))
         XCTAssertFalse(readback.matches(["101", "202", "303", "404"]))
+        let otherIDs = F.int(54, 456) + F.int(103, 123) + F.int(104, 123)
+        let other = F.blob(3, F.blob(5, path) + F.blob(2, F.blob(2, otherIDs)))
+        XCTAssertFalse(try HomePodQueue(F(F.blob(9, path) + other)).matches(["123"]))
         XCTAssertThrowsError(try HomePodQueue(F(F.blob(9, F.blob(2, F.str(2, "another.player"))) + queue)))
     }
 }

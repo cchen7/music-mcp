@@ -190,11 +190,14 @@ final class HomePodMessages {
         try send(MediaFields.envelope(32, 37, options, id: id))
         let response = try reply(id)
         guard let state = try response.nested(9) else { throw HomePodFailure.malformed }
-        return try HomePodQueue(state)
+        let queue = try HomePodQueue(state)
+        try playback.verify(queue.player)
+        return queue
     }
 
     func command(_ command: UInt64, path: Data, playlist: Data? = nil) throws {
         typealias F = MediaFields
+        try playback.beginCommand(on: HomePodPlayer(path))
         let id = UUID().uuidString
         var options = F.str(16, HomePodState.music)
         if let playlist { options += F.blob(15, playlist) }

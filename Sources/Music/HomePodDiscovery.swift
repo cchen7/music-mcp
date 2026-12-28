@@ -5,6 +5,10 @@ import MCPCore
 public enum HomePodSelection {
     public static let preferenceKey = "preferredHomePod"
 
+    static func storedName(in defaults: UserDefaults = .standard) -> String? {
+        defaults.string(forKey: preferenceKey)
+    }
+
     public static func nearbyNames() async throws -> [String] {
         try await HomePodDiscovery.discover().map(\.name)
     }

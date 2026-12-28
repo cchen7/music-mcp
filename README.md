@@ -106,6 +106,14 @@ AgentDJ 常驻屏幕右上角的菜单栏，不占 Dock 栏位置。
 
 调用方用 `catalog_search` 选择可播歌曲，向 `homepod_play` 传入有序的 `song_ids`（1–50 首）。两项 HomePod 工具都要求传入 `speaker` 或 `use_default: true`，二者选一。只有用户明确允许打断现有播放时才传 `replace_playing: true`。菜单栏播放状态、`player_status` 和 `queue_get` 仍对应 Mac。
 
+音箱名需精确匹配，不能带首尾空白。升级后若提示版本不一致，请先退出正在运行的菜单栏实例，打开新版 AgentDJ 并重新连接 AI 客户端。
+
+| 投送结果 | 如何理解 |
+| --- | --- |
+| `playing` | 音箱报告正在播放、曲序正确，且连续读到的播放位置已经前进。 |
+| `queue_confirmed` | 已投送，音箱报告播放中，进度未确认。此时 `progress_verified` 为 `false`，不返回秒数。不要自动重发。 |
+| 错误或无法确认 | 检查设备、播放状态与连接。若命令可能已送达，先核对音箱，避免重复投送或改在 Mac 播放。 |
+
 该功能通过 Swift 实现，使用非公开的设备控制协议，兼容性可能随系统更新而变化。无需辅助功能权限、Node 或 Bun。[第三方许可](App/ThirdPartyNotices.txt)
 
 ## 🧩 MCP 能力全景（26 Tools · 3 Prompts · 1 Resource）
@@ -207,6 +215,10 @@ Yet existing Apple Music scripts and early MCP wrappers kept breaking the flow:
 Use an active Apple Music subscription and one HomePod on the same local IPv4 network. Allow Local Network access for AgentDJ. Optionally select a default using the HomePod icon in the menu bar panel. This preference stays on the Mac and only applies to explicit HomePod requests. If you specify another speaker, name it again when pausing.
 
 Send 1–50 ordered catalog song IDs to `homepod_play`. Both `homepod_play` and `homepod_pause` require either `speaker` or `use_default: true`. Use `replace_playing: true` only with explicit permission to interrupt playback. A new selection replaces the temporary queue. AutoPlay may append recommendations. Library playlists and Mac playback are unchanged.
+
+Match the speaker name exactly, without surrounding whitespace. After an upgrade, quit the old menu bar app, open the new version and reconnect the AI client if the bridge reports a version mismatch.
+
+`playing` confirms the requested order and advancing position reported by the speaker. `queue_confirmed` means the speaker reports playback with the correct queue, but progress is unverified. In that case `progress_verified` is false and elapsed time is omitted. Never automatically resend or start playback on the Mac when the outcome is uncertain.
 
 The speaker must allow temporary connections. Group playback, stereo pairs and shared sessions are unsupported. This Swift implementation relies on an undocumented device protocol and may need updates for new OS versions. It requires no Accessibility permission, Node or Bun. [Third-party notices](App/ThirdPartyNotices.txt)
 

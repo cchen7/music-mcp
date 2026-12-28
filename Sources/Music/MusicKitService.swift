@@ -759,7 +759,7 @@ public actor MusicKitMusicService: MusicService {
 
     private func controlHomePod(_ speaker: String?, operation: () async throws -> HomePodRequest) async throws -> HomePodReceipt {
         _ = try requireAuthorizedStatus()
-        let name = try HomePodSelection.resolve(speaker, fallback: UserDefaults.standard.string(forKey: HomePodSelection.preferenceKey))
+        let name = try HomePodSelection.resolve(speaker, fallback: HomePodSelection.storedName())
         guard !controllingHomePod else {
             throw AgentDJToolError(code: .appUnavailable, message: "Another HomePod request is in progress.",
                                    hint: "Wait for that request to finish before sending another one.")

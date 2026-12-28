@@ -959,7 +959,14 @@ private struct HomePodPicker: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Picker(title, selection: $selected) {
+                Picker(title, selection: Binding(
+                    get: { selected },
+                    set: { name in
+                        guard name.isEmpty || (HomePodSelection.isSelectable(name) && names.filter({ $0 == name }).count == 1)
+                        else { return }
+                        selected = name
+                    }
+                )) {
                     Text(strings.tr("每次指定名称", "Specify a name each time")).tag("")
                     if !selected.isEmpty && !names.contains(selected) {
                         Text(verbatim: searching ? selected : selected + strings.tr("（未找到）", " (unavailable)"))

@@ -1,18 +1,63 @@
 import Foundation
 import MCPCore
 
+/// A connection controls one player per app. Titles, timestamps and other mutable
+/// metadata are not part of its identity.
+struct HomePodPlayer: Hashable {
+    let bundle: String
+    let identifier: String?
+    let origin: UInt64?
+
+    init(_ path: Data) throws {
+        let route = try MediaFields(path)
+        guard let bundle = try route.nested(2)?.text(2), !bundle.isEmpty else {
+            throw HomePodFailure.wrongTarget
+        }
+        self.bundle = bundle
+        identifier = try route.nested(3)?.text(1)
+        origin = try route.nested(1)?.number(3)
+        if let identifier, identifier.isEmpty { throw HomePodFailure.wrongTarget }
+    }
+}
+
 struct HomePodState {
     static let music = "com.apple.Music"
     private(set) var primary: String?
-    private var playerStates = [String: UInt64]()
-    var hasActivePlayback: Bool { playing || primary.map { playerStates[$0] == 1 } == true }
+    private var paths = [String: HomePodPlayer]()
+    private var playerStates = [HomePodPlayer: UInt64]()
+    private func status(_ bundle: String) -> UInt64? {
+        paths[bundle].flatMap { playerStates[$0] }
+    }
+    var playing: Bool { status(Self.music) == 1 }
+    var paused: Bool { status(Self.music) == 2 }
     private(set) var path = MediaFields.blob(2, MediaFields.str(2, music))
-    private(set) var playing = false
-    private(set) var paused = false
     private(set) var canQueue = false
     private(set) var canPause = false
     private(set) var autoplay: Bool?
     private(set) var single = false
+
+    private mutating func bind(_ player: HomePodPlayer, route: Data) throws {
+        if let bound = paths[player.bundle], bound != player {
+            // Do not inherit another player's state, capability bits or command destination.
+            throw HomePodFailure.wrongTarget
+        }
+        paths[player.bundle] = player
+        if player.bundle == Self.music, let data = try MediaFields(route).bytes(3) {
+            path = MediaFields.blob(2, MediaFields.str(2, Self.music)) + MediaFields.blob(3, data)
+        }
+    }
+
+    func verify(_ player: HomePodPlayer) throws {
+        guard single, player.bundle == Self.music, player == paths[Self.music] else {
+            throw HomePodFailure.wrongTarget
+        }
+    }
+
+    mutating func beginCommand(on player: HomePodPlayer) throws {
+        try verify(player)
+        // A cached pre-command play/pause state is not an acknowledgment of this request.
+        playerStates.removeValue(forKey: player)
+    }
 
     mutating func consume(_ message: MediaFields) throws {
         switch message.number(1) {
@@ -22,30 +67,34 @@ struct HomePodState {
                 [28, 44, 48, 54].contains(where: { info.blocks[$0] != nil }) ||
                 info.bytes(35)?.isEmpty == false ||
                 (info.number(51) ?? 0) > 1 {
+                single = false
                 throw HomePodFailure.grouped
             }
             if message.number(1) == 15 { single = true }
         case 65:
             guard let outputs = try message.nested(69) else { throw HomePodFailure.malformed }
             if (outputs.blocks[1]?.count ?? 0) > 1 || (outputs.blocks[3]?.count ?? 0) > 1 {
+                single = false
                 throw HomePodFailure.grouped
             }
         case 46:
             primary = try message.nested(50)?.nested(1)?.text(2)
         case 47:
-            if primary == nil { primary = try message.nested(51)?.nested(1)?.nested(2)?.text(2) }
+            guard let route = try message.nested(51)?.bytes(1) else { throw HomePodFailure.wrongTarget }
+            let player = try HomePodPlayer(route)
+            try bind(player, route: route)
+            if primary == nil { primary = player.bundle }
         case 4, 72:
             guard let state = try message.nested(message.number(1) == 4 ? 9 : 75),
-                  let route = state.bytes(9), let bundle = try MediaFields(route).nested(2)?.text(2) else { return }
-            if let value = state.number(6) { playerStates[bundle] = value }
-            guard bundle == Self.music else { return }
-            if let value = state.number(6) {
-                playing = value == 1
-                paused = value == 2
+                  let route = state.bytes(9) else { return }
+            let player = try HomePodPlayer(route)
+            // Default command lists may only name the app. They cannot select a player or
+            // update its transport state.
+            if message.number(1) == 4 || player.identifier != nil {
+                try bind(player, route: route)
+                if message.number(1) == 4, let value = state.number(6) { playerStates[player] = value }
             }
-            if let player = try MediaFields(route).bytes(3) {
-                path = MediaFields.blob(2, MediaFields.str(2, Self.music)) + MediaFields.blob(3, player)
-            }
+            guard player.bundle == Self.music else { return }
             let commands = try state.nested(2)
             for data in commands?.blocks[1] ?? [] {
                 let info = try MediaFields(data)
@@ -87,31 +136,34 @@ struct HomePodState {
 
 struct HomePodQueue {
     let path: Data
+    let player: HomePodPlayer
     let entries: [[String]]
     let position: Double?
 
     init(_ state: MediaFields) throws {
-        guard try state.nested(9)?.nested(2)?.text(2) == HomePodState.music,
+        guard let route = state.bytes(9),
               let queue = try state.nested(3), let path = queue.bytes(5),
-              try MediaFields(path).nested(2)?.text(2) == HomePodState.music,
               (queue.number(1) ?? 0) == 0 else { throw HomePodFailure.wrongTarget }
+        player = try HomePodPlayer(path)
+        guard player.bundle == HomePodState.music, try HomePodPlayer(route) == player else {
+            throw HomePodFailure.wrongTarget
+        }
         guard queue.blocks[8] == nil else { throw HomePodFailure.grouped }
         self.path = path
         let items = try (queue.blocks[2] ?? []).map { try MediaFields($0).nested(2) }
         entries = items.map { item in
-            var ids = [54, 55, 103, 104].compactMap { item?.number($0) }.filter { $0 > 0 }.map(String.init)
-            if let id = item?.text(44) { ids.append(id) }
-            return ids
+            // A lyrics identifier can refer to a different recording.
+            let storeIDs = [54, 55].compactMap { item?.number($0) }.filter { $0 > 0 }.map(String.init)
+            if !storeIDs.isEmpty { return storeIDs }
+            if let id = item?.number(103), id > 0 { return [String(id)] }
+            return [item?.text(44)].compactMap { $0 }
         }
         let info = try state.nested(1)
         let metadata = items.first ?? nil
         let elapsed = (metadata?.number(35) ?? info?.number(4)).map(Double.init(bitPattern:))
-        let timestamp = (metadata?.number(74) ?? info?.number(8)).map(Double.init(bitPattern:))
-        let rate = (metadata?.number(39) ?? info?.number(5)).map { Double(Float(bitPattern: UInt32(truncatingIfNeeded: $0))) }
         if let elapsed, elapsed.isFinite, elapsed >= 0 {
-            let delta = timestamp.map { Date().timeIntervalSinceReferenceDate - $0 } ?? 0
-            let advance = (0...86400).contains(delta) && rate == 1 ? delta : 0
-            position = elapsed + advance
+            // Display-time extrapolation on the Mac cannot establish remote progress.
+            position = elapsed
         } else {
             position = nil
         }
@@ -124,9 +176,22 @@ struct HomePodQueue {
 
 public struct HomePodReceipt: Codable, Equatable, Sendable {
     public let state: String
+    public let speaker_state: String
+    public let progress_verified: Bool?
+    public let message: String?
     public let resolved_song_ids: [String]
     public let elapsed_s: Double?
     public let autoplay: Bool?
+
+    init(state: String, resolved_song_ids: [String], elapsed_s: Double?, autoplay: Bool?) {
+        self.state = state
+        self.resolved_song_ids = resolved_song_ids
+        self.elapsed_s = elapsed_s
+        self.autoplay = autoplay
+        speaker_state = state == "queue_confirmed" ? "playing" : state
+        progress_verified = state == "paused" ? nil : elapsed_s != nil
+        message = state == "queue_confirmed" ? "已投送，音箱报告播放中，进度未确认" : nil
+    }
 }
 
 extension HomePodState {
@@ -137,12 +202,14 @@ extension HomePodState {
             guard primary == Self.music, paused || canPause else { throw HomePodFailure.unsupported }
         case .play(_, let replace):
             guard canQueue else { throw HomePodFailure.unsupported }
-            if hasActivePlayback && !replace {
-                throw AgentDJToolError(code: .invalidArguments, message: "The HomePod is already playing.",
-                                       hint: "Only set replace_playing when the user wants to interrupt current playback.")
-            }
             if !replace {
-                guard let primary, let status = playerStates[primary], status != 0 else {
+                if playing || primary.flatMap(status) == 1 {
+                    throw AgentDJToolError(code: .invalidArguments, message: "The HomePod is already playing.",
+                                           hint: "Only set replace_playing when the user wants to interrupt current playback.")
+                }
+                // Only paused and stopped are safe. In particular, interrupted and seeking
+                // sessions may resume without a new play request.
+                guard let primary, let current = status(primary), current == 2 || current == 3 else {
                     throw HomePodFailure.unsupported
                 }
             }
@@ -155,18 +222,31 @@ extension HomePodState {
 struct HomePodProgress {
     let ids: [String]
     private var previous: Double?
+    private var matches = 0
 
     init(ids: [String]) { self.ids = ids }
 
     mutating func observe(_ queue: HomePodQueue, state: HomePodState) -> Double? {
-        guard state.primary == HomePodState.music, state.playing, queue.matches(ids),
-              let position = queue.position else {
+        guard state.primary == HomePodState.music, state.playing, queue.matches(ids) else {
             previous = nil
+            matches = 0
             return nil
         }
-        defer { previous = position }
-        guard let previous, position > previous + 0.1 else { return nil }
+        matches += 1
+        defer { previous = queue.position }
+        guard let previous, let position = queue.position, position > previous + 0.1 else { return nil }
         return position
+    }
+
+    mutating func receipt(for queue: HomePodQueue, state: HomePodState) -> HomePodReceipt? {
+        if let position = observe(queue, state: state) {
+            return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: position,
+                                  autoplay: state.autoplay)
+        }
+        // Some speakers only publish the initial position until pause or track change.
+        guard matches >= 3 else { return nil }
+        return HomePodReceipt(state: "queue_confirmed", resolved_song_ids: ids, elapsed_s: nil,
+                              autoplay: state.autoplay)
     }
 }
 
@@ -201,11 +281,7 @@ enum HomePodRequest: Sendable {
                 for _ in 0..<7 {
                     Thread.sleep(forTimeInterval: 1.05)
                     let queue = try remote.queue(length: ids.count)
-                    let state = remote.playback
-                    if let position = progress.observe(queue, state: state) {
-                        return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: position,
-                                              autoplay: state.autoplay)
-                    }
+                    if let receipt = progress.receipt(for: queue, state: remote.playback) { return receipt }
                 }
             case .pause:
                 if !remote.playback.paused {

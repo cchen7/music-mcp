@@ -312,7 +312,7 @@ public enum ToolCatalog {
     public static let homePodPlay = Tool(
         name: "homepod_play",
         title: "Play on HomePod",
-        description: "Only for explicit HomePod requests. Send 1–50 playable Apple Music catalog song IDs in order to a single HomePod. Replaces its temporary queue and verifies playback on the speaker. AutoPlay may add songs afterwards. Does not save a playlist or change Mac playback. Do not retry or fall back to queue_play if unconfirmed.",
+        description: "Only for explicit HomePod requests. Send 1–50 playable Apple Music catalog song IDs in order to a single HomePod. Replaces its temporary queue. AutoPlay may add songs afterwards. Does not save a playlist or change Mac playback. For queue_confirmed report the returned message: the speaker reports playing but progress is unverified. Never automatically retry or fall back to queue_play.",
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([
