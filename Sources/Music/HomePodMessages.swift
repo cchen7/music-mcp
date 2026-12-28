@@ -89,6 +89,25 @@ struct MediaFields {
     }
 }
 
+extension HomePodState {
+    /// A matching response can be followed by a state change in the same packet.
+    /// Apply every notification before allowing the caller to use the response.
+    mutating func consumeBatch(_ data: Data, matching identifier: String?) throws -> MediaFields? {
+        var cursor = data.startIndex
+        var match: MediaFields?
+        while cursor < data.endIndex {
+            let frame = try MediaFields(MediaFields.block(data, &cursor))
+            if frame.number(1) == 38, try frame.nested(42)?.number(1) == 3 {
+                throw HomePodFailure.rejected
+            }
+            try consume(frame)
+            if let identifier, frame.text(2) == identifier { match = frame }
+        }
+        if let match, (match.number(4) ?? 0) != 0 { throw HomePodFailure.rejected }
+        return match
+    }
+}
+
 final class HomePodMessages {
     private let stream: HomePodChannel
     private let connection: HomePodConnection
@@ -157,20 +176,7 @@ final class HomePodMessages {
             }
             guard !payload.isEmpty, let params = try payload.plist()["params"] as? [String: Any],
                   let data = params["data"] as? Data else { continue }
-            var cursor = data.startIndex
-            var match: MediaFields?
-            while cursor < data.endIndex {
-                let frame = try MediaFields(MediaFields.block(data, &cursor))
-                if frame.number(1) == 38, try frame.nested(42)?.number(1) == 3 {
-                    throw HomePodFailure.rejected
-                }
-                try playback.consume(frame)
-                if let identifier, frame.text(2) == identifier { match = frame }
-            }
-            if let match {
-                guard (match.number(4) ?? 0) == 0 else { throw HomePodFailure.rejected }
-                return match
-            }
+            if let match = try playback.consumeBatch(data, matching: identifier) { return match }
         }
         return nil
     }

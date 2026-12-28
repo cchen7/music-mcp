@@ -85,8 +85,14 @@ struct HomePodState {
             try bind(player, route: route)
             if primary == nil { primary = player.bundle }
         case 4, 72:
-            guard let state = try message.nested(message.number(1) == 4 ? 9 : 75),
-                  let route = state.bytes(9) else { return }
+            guard let state = try message.nested(message.number(1) == 4 ? 9 : 75) else { return }
+            // Unsolicited queue updates can omit the player route. A shared session
+            // invalidates single-speaker control even when the requested reply was valid.
+            if message.number(1) == 4, let queue = try state.nested(3), HomePodQueue.isShared(queue) {
+                single = false
+                throw HomePodFailure.grouped
+            }
+            guard let route = state.bytes(9) else { return }
             let player = try HomePodPlayer(route)
             // Default command lists may only name the app. They cannot select a player or
             // update its transport state.
@@ -140,6 +146,8 @@ struct HomePodQueue {
     let entries: [[String]]
     let position: Double?
 
+    static func isShared(_ queue: MediaFields) -> Bool { queue.blocks[8] != nil }
+
     init(_ state: MediaFields) throws {
         guard let route = state.bytes(9),
               let queue = try state.nested(3), let path = queue.bytes(5),
@@ -148,7 +156,7 @@ struct HomePodQueue {
         guard player.bundle == HomePodState.music, try HomePodPlayer(route) == player else {
             throw HomePodFailure.wrongTarget
         }
-        guard queue.blocks[8] == nil else { throw HomePodFailure.grouped }
+        guard !Self.isShared(queue) else { throw HomePodFailure.grouped }
         self.path = path
         let items = try (queue.blocks[2] ?? []).map { try MediaFields($0).nested(2) }
         entries = items.map { item in
@@ -209,7 +217,11 @@ extension HomePodState {
                 }
                 // Only paused and stopped are safe. In particular, interrupted and seeking
                 // sessions may resume without a new play request.
-                guard let primary, let current = status(primary), current == 2 || current == 3 else {
+                let idle: [UInt64] = [2, 3]
+                guard let primary, let current = status(primary), idle.contains(current) else {
+                    throw HomePodFailure.unsupported
+                }
+                if let target = status(Self.music), !idle.contains(target) {
                     throw HomePodFailure.unsupported
                 }
             }

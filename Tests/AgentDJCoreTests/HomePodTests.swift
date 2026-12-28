@@ -243,6 +243,25 @@ final class HomePodTests: XCTestCase {
         XCTAssertThrowsError(try state.permits(.pause))
     }
 
+    func testPausedPrimaryCannotOverrideBusyMusicPlayer() throws {
+        var state = HomePodState()
+        try state.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        let other = F.blob(2, F.str(2, "other.player"))
+        try state.consume(F(F.envelope(47, 51, F.blob(1, other), id: "primary")))
+        try state.consume(F(F.envelope(4, 9, F.blob(9, other) + F.int(6, 2), id: "paused")))
+        let command = F.blob(1, F.int(1, 48) + F.int(2, 1) + F.int(17, 3))
+        let music = F.blob(9, state.path) + F.blob(2, command)
+        for value: UInt64 in [0, 1, 4, 5, 6, 99] {
+            try state.consume(F(F.envelope(4, 9, music + F.int(6, value), id: "busy")))
+            XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)), "state \(value)")
+            try state.permits(.play(["101"], replace: true))
+        }
+        for value: UInt64 in [2, 3] {
+            try state.consume(F(F.envelope(4, 9, music + F.int(6, value), id: "idle")))
+            try state.permits(.play(["101"], replace: false))
+        }
+    }
+
     func testSameBundleDifferentPlayersCannotReplaceEachOther() throws {
         var state = HomePodState()
         let client = F.blob(2, F.str(2, HomePodState.music))
@@ -280,6 +299,38 @@ final class HomePodTests: XCTestCase {
         let shared = F.blob(3, F.blob(5, path) + F.blob(8, Data()))
         XCTAssertThrowsError(try HomePodQueue(F(F.blob(9, path) + shared))) {
             XCTAssertEqual($0 as? HomePodFailure, .grouped)
+        }
+    }
+
+    func testSharedQueuePushInvalidatesMatchingReplyInSameBatch() throws {
+        var initial = HomePodState()
+        let path = initial.path
+        try initial.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        try initial.consume(F(F.envelope(47, 51, F.blob(1, path), id: "primary")))
+        func packet(_ body: Data, id: String) -> Data {
+            let frame = F.envelope(4, 9, body, id: id)
+            return F.encoded(UInt64(frame.count)) + frame
+        }
+        let route = F.blob(9, path)
+        let command = F.blob(1, F.int(1, 48) + F.int(2, 1) + F.int(17, 3))
+        let normal = route + F.int(6, 2) + F.blob(2, command) + F.blob(3, F.blob(5, path))
+        let reply = packet(normal, id: "query")
+        let match = try XCTUnwrap(initial.consumeBatch(reply, matching: "query"))
+        let queue = try HomePodQueue(XCTUnwrap(match.nested(9)))
+        try initial.verify(queue.player)
+        try initial.permits(.play(["101"], replace: false))
+
+        let shared = F.blob(3, F.blob(5, path) + F.blob(8, Data()))
+        for push in [route + shared, shared] {
+            var state = initial
+            let batch = reply + packet(push, id: "notification")
+            XCTAssertThrowsError(try state.consumeBatch(batch, matching: "query")) {
+                XCTAssertEqual($0 as? HomePodFailure, .grouped)
+            }
+            XCTAssertFalse(state.single)
+            XCTAssertThrowsError(try state.verify(queue.player))
+            XCTAssertThrowsError(try state.permits(.play(["101"], replace: true)))
+            XCTAssertThrowsError(try state.permits(.pause))
         }
     }
 
