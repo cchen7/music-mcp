@@ -215,6 +215,8 @@ public protocol MusicService: Sendable {
         clientName: String?
     ) async throws -> CollectionPlayResponse
 
+    func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt
+    func homePodPause(speaker: String?) async throws -> HomePodReceipt
     func playerStatus() async throws -> PlayerStatusSnapshot
 
     func queueGet(includeHistory: Bool, limit: Int) async throws -> QueueGetResponse
@@ -250,6 +252,14 @@ public protocol MusicService: Sendable {
 }
 
 extension MusicService {
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+        throw AgentDJToolError(code: .appUnavailable, message: "HomePod playback is unavailable.", hint: "Check AgentDJ setup.")
+    }
+
+    public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
+        throw AgentDJToolError(code: .appUnavailable, message: "HomePod control is unavailable.", hint: "Check AgentDJ setup.")
+    }
+
     public func queuePlay(
         songIDs: [String],
         position: QueuePosition,
@@ -564,6 +574,35 @@ public struct UnconfiguredMusicService: MusicService {
 
 #if DEBUG
 public actor FakeMusicService: MusicService {
+    private var activeSpeakers = Set<String>()
+    private let preferredHomePod: String?
+
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+        try requireAuthorized()
+        guard hasSubscription else {
+            throw AgentDJToolError(code: .noSubscription, message: "Subscription required.", hint: "Check Apple Music.")
+        }
+        let name = try HomePodSelection.resolve(speaker, fallback: preferredHomePod)
+        guard replacePlaying || !activeSpeakers.contains(name) else {
+            throw AgentDJToolError(code: .invalidArguments, message: "Speaker busy.", hint: "Confirm replacement.")
+        }
+        let ids = try songIDs.map { id in
+            let mapped = equivalentMap[id] ?? id
+            guard catalogPool.contains(where: { $0.id == mapped && $0.kind == "song" && $0.playable }) else {
+                throw AgentDJToolError(code: .notFound, message: "Song unavailable.", hint: "Check catalog_search.")
+            }
+            return mapped
+        }
+        activeSpeakers.insert(name)
+        return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: 1, autoplay: false)
+    }
+
+    public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
+        try requireAuthorized()
+        activeSpeakers.remove(try HomePodSelection.resolve(speaker, fallback: preferredHomePod))
+        return HomePodReceipt(state: "paused", resolved_song_ids: [], elapsed_s: nil, autoplay: nil)
+    }
+
     private struct PersonalPlaylist {
         var summary: LibraryPlaylistSummary
         var tracks: [TrackSummary]
@@ -589,8 +628,10 @@ public actor FakeMusicService: MusicService {
         tracks: [TrackSummary]? = nil,
         authorizationStatus: String = "authorized",
         hasSubscription: Bool = true,
+        preferredHomePod: String? = nil,
         equivalentMap: [String: String] = ["us-song-001": "fake-song-001"]
     ) {
+        self.preferredHomePod = preferredHomePod
         let defaultSongs: [TrackSummary] = [
             TrackSummary(
                 id: "fake-song-001",

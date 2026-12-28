@@ -701,6 +701,9 @@ public struct InternalChannelClient: Sendable {
         clientInfo: Client.Info?
     ) throws -> CallTool.Result {
         let state = try readStateFile()
+        if let error = ToolDispatcher.routingError(params, residentVersion: state.version) {
+            return error.toCallToolResult()
+        }
         let bridgePath: String = {
             #if DEBUG
             if let overridePath = ProcessInfo.processInfo.environment["AGENTDJ_TEST_BRIDGE_EXEC_PATH"],
@@ -800,6 +803,7 @@ public struct ResidentAutoLauncher: Sendable {
         params: CallTool.Parameters,
         clientInfo: Client.Info?
     ) async -> CallTool.Result {
+        if let error = ToolDispatcher.routingError(params) { return error.toCallToolResult() }
         let client = InternalChannelClient(directoryURL: directoryURL)
         if !client.ping() {
             do {
@@ -833,6 +837,9 @@ public struct ResidentAutoLauncher: Sendable {
         do {
             return try client.callTool(params: params, clientInfo: clientInfo)
         } catch {
+            if params.name == ToolCatalog.homePodPlay.name || params.name == ToolCatalog.homePodPause.name {
+                return AgentDJToolError.unconfirmedHomePod.toCallToolResult()
+            }
             return AgentDJToolError(
                 code: .appUnavailable,
                 message: "AgentDJ resident channel call failed: \(error.localizedDescription)",

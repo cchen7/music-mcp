@@ -52,6 +52,31 @@ public actor ClientHandshakeRecorder {
 }
 
 public enum ToolDispatcher {
+    /// Enforce the same routing boundary on both sides of IPC, including during app updates.
+    static func routingError(_ params: CallTool.Parameters, residentVersion: String? = nil) -> AgentDJToolError? {
+        let args = params.arguments ?? [:]
+        let play = params.name == ToolCatalog.homePodPlay.name
+        if !play && params.name != ToolCatalog.homePodPause.name {
+            guard args["speaker"] != nil || args["use_default"] != nil || args["replace_playing"] != nil else { return nil }
+            return AgentDJToolError(code: .invalidArguments, message: "This tool cannot target a HomePod.",
+                                    hint: "Only for explicit HomePod requests, use homepod_play or homepod_pause.")
+        }
+        let allowed = play ? ["speaker", "use_default", "song_ids", "replace_playing"] : ["speaker", "use_default"]
+        let named = args["speaker"]?.stringValue.map(HomePodSelection.isSelectable) == true && args["use_default"] == nil
+        let preferred = args["speaker"] == nil && args["use_default"]?.boolValue == true
+        guard args.keys.allSatisfy(allowed.contains), named || preferred,
+              args["replace_playing"] == nil || args["replace_playing"]?.boolValue != nil else {
+            return AgentDJToolError(code: .invalidArguments, message: "Invalid HomePod arguments.",
+                                    hint: "Specify an exact speaker name without surrounding whitespace or use_default=true, never both.")
+        }
+        if let residentVersion, residentVersion != ToolCatalog.serverVersion {
+            return AgentDJToolError(code: .appUnavailable,
+                                    message: "The AgentDJ menu bar app and MCP bridge have different versions. No command was sent.",
+                                    hint: "Quit the menu bar app, open the updated AgentDJ and reconnect your AI client.")
+        }
+        return nil
+    }
+
     private static func enforcePermissionIfNeeded(
         tier: PermissionTier,
         toolName: String,
@@ -90,6 +115,7 @@ public enum ToolDispatcher {
     ) async -> CallTool.Result {
         do {
             let displayClient = ClientDisplayName.format(clientInfo?.name)
+            if let error = routingError(params) { throw error }
             switch params.name {
             case ToolCatalog.catalogSearch.name:
                 let parsed = try parseCatalogSearchArguments(params.arguments)
@@ -159,6 +185,17 @@ public enum ToolDispatcher {
                     limit: parsed.limit
                 )
                 return try encodeSuccess(response)
+
+            case ToolCatalog.homePodPlay.name, ToolCatalog.homePodPause.name:
+                let args = params.arguments ?? [:]
+                let speaker = args["speaker"]?.stringValue
+                if params.name == ToolCatalog.homePodPlay.name {
+                    let parsed = try parseQueuePlayArguments(args)
+                    return try encodeSuccess(await service.homePodPlay(
+                        songIDs: parsed.songIDs, speaker: speaker, replacePlaying: args["replace_playing"]?.boolValue ?? false
+                    ))
+                }
+                return try encodeSuccess(await service.homePodPause(speaker: speaker))
 
             case ToolCatalog.queuePlay.name:
                 let parsed = try parseQueuePlayArguments(params.arguments)
@@ -489,7 +526,7 @@ public enum ToolDispatcher {
             throw AgentDJToolError(
                 code: .invalidArguments,
                 message: "'song_ids' contains \(rawIDs.count) items; maximum per call is \(ToolCatalog.maxQueuePlaySongs).",
-                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) song IDs per queue_play call."
+                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) song IDs in one request."
             )
         }
 

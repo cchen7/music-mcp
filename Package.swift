@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "Transport", targets: ["Transport"])
     ],
     dependencies: [
+        .package(url: "https://github.com/adam-fowler/swift-srp.git", exact: "2.4.1"),
         .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.1")
     ],
     targets: [
@@ -24,7 +25,8 @@ let package = Package(
         .target(
             name: "Music",
             dependencies: [
-                "MCPCore"
+                "MCPCore",
+                .product(name: "SRP", package: "swift-srp")
             ]
         ),
         .target(

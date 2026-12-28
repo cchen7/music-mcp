@@ -141,6 +141,7 @@ public actor MusicKitMusicService: MusicService {
     var sleepTimerDeadline: Date?
     var sleepTimerEndOfTrackSongID: String?
     var sleepTimerTask: Task<Void, Never>?
+    private var controllingHomePod = false
     let webTransport: any AppleMusicWebTransport
     let onAsyncStateChange: (@Sendable () -> Void)?
 
@@ -743,6 +744,32 @@ public actor MusicKitMusicService: MusicService {
         )
     }
 
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+        try await controlHomePod(speaker) {
+            try HomePodEndpoint.validateCatalogIDs(songIDs)
+            try await requireActiveSubscription()
+            let ids = try await resolveCatalogSongs(songIDs: songIDs).map { $0.summary.id }
+            return .play(ids, replace: replacePlaying)
+        }
+    }
+
+    public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
+        try await controlHomePod(speaker) { .pause }
+    }
+
+    private func controlHomePod(_ speaker: String?, operation: () async throws -> HomePodRequest) async throws -> HomePodReceipt {
+        _ = try requireAuthorizedStatus()
+        let name = try HomePodSelection.resolve(speaker, fallback: HomePodSelection.storedName())
+        guard !controllingHomePod else {
+            throw AgentDJToolError(code: .appUnavailable, message: "Another HomePod request is in progress.",
+                                   hint: "Wait for that request to finish before sending another one.")
+        }
+        controllingHomePod = true
+        defer { controllingHomePod = false }
+        let request = try await operation()
+        return try await request.perform(on: name)
+    }
+
     private func resolveCatalogSongs(songIDs: [String]) async throws -> [CachedSong] {
         let uncachedNumericIDs = Array(
             Set(songIDs.filter { id in
@@ -765,7 +792,7 @@ public actor MusicKitMusicService: MusicService {
                 throw AgentDJToolError(
                     code: .notFound,
                     message: "Catalog song id '\(requestedID)' was not found.",
-                    hint: "Call catalog_search first and pass valid numeric song IDs to queue_play."
+                    hint: "Use catalog_search to find valid numeric song IDs for the requested player."
                 )
             }
             if let hit = cachedSongsByID[requestedID], hit.summary.playable {
@@ -795,7 +822,7 @@ public actor MusicKitMusicService: MusicService {
             throw AgentDJToolError(
                 code: .notFound,
                 message: "Catalog song id '\(requestedID)' was not found.",
-                hint: "Call catalog_search first and pass valid song IDs to queue_play."
+                hint: "Use catalog_search to find valid song IDs for the requested player."
             )
         }
         return ordered

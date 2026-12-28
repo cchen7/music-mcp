@@ -1,6 +1,23 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "NSLocalNetworkUsageDescription" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AgentDJ uses the local network to find HomePods and send your music selection to the speaker you choose."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AgentDJ 需要发现同一网络中的 HomePod，并将你选择的歌曲发送到指定音箱播放。"
+          }
+        }
+      }
+    },
     "NSAppleMusicUsageDescription" : {
       "extractionState" : "manual",
       "localizations" : {

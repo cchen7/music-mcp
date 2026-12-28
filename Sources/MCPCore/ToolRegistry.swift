@@ -15,6 +15,12 @@ public enum AgentDJErrorCode: String, Codable, Sendable {
 }
 
 public struct AgentDJToolError: Error, Codable, Equatable, Sendable {
+    public static let unconfirmedHomePod = Self(
+        code: .upstreamError,
+        message: "HomePod playback change could not be confirmed.",
+        hint: "The command may already have taken effect. Check the speaker before retrying. Never fall back to Mac playback."
+    )
+
     public let code: AgentDJErrorCode
     public let message: String
     public let hint: String
@@ -105,7 +111,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "1.0.0"
+    public static let serverVersion = "1.1.0"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25
@@ -285,6 +291,64 @@ public enum ToolCatalog {
         )
     )
 
+    private static let speakerArgument: Value = .object([
+        "type": .string("string"),
+        "minLength": .int(1),
+        "description": .string("Exact local HomePod name requested by the user. Supply either speaker or use_default=true.")
+    ])
+
+    private static let defaultSpeakerArgument: Value = .object([
+        "type": .string("boolean"),
+        "enum": .array([.bool(true)]),
+        "description": .string("Use true only if the user explicitly requests HomePod without naming a room. Never infer this from a general music request.")
+    ])
+
+    // With oneOf, omitting both or sending both fails validation.
+    private static let homePodTarget: Value = .array([
+        .object(["required": .array([.string("speaker")])]),
+        .object(["required": .array([.string("use_default")])])
+    ])
+
+    public static let homePodPlay = Tool(
+        name: "homepod_play",
+        title: "Play on HomePod",
+        description: "Only for explicit HomePod requests. Send 1–50 playable Apple Music catalog song IDs in order to a single HomePod. Replaces its temporary queue. AutoPlay may add songs afterwards. Does not save a playlist or change Mac playback. For queue_confirmed report the returned message: the speaker reports playing but progress is unverified. Never automatically retry or fall back to queue_play.",
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "speaker": speakerArgument,
+                "use_default": defaultSpeakerArgument,
+                "song_ids": .object([
+                    "type": .string("array"), "items": .object(["type": .string("string")]),
+                    "minItems": .int(1), "maxItems": .int(maxQueuePlaySongs),
+                    "description": .string("Ordered catalog IDs from catalog_search.")
+                ]),
+                "replace_playing": .object([
+                    "type": .string("boolean"), "default": .bool(false),
+                    "description": .string("Only enable if the user wants to interrupt audio already playing on this speaker.")
+                ])
+            ]),
+            "required": .array([.string("song_ids")]),
+            "oneOf": homePodTarget,
+            "additionalProperties": .bool(false)
+        ]),
+        annotations: .init(title: "Play on HomePod", readOnlyHint: false, destructiveHint: false,
+                           idempotentHint: false, openWorldHint: true)
+    )
+
+    public static let homePodPause = Tool(
+        name: "homepod_pause",
+        title: "Pause HomePod",
+        description: "Only for explicit HomePod requests. Pause the selected HomePod's own Apple Music player and verify the result. Use speaker or use_default=true. Does not control Mac audio.",
+        inputSchema: .object([
+            "type": .string("object"), "properties": .object(["speaker": speakerArgument, "use_default": defaultSpeakerArgument]),
+            "oneOf": homePodTarget,
+            "additionalProperties": .bool(false)
+        ]),
+        annotations: .init(title: "Pause HomePod", readOnlyHint: false, destructiveHint: false,
+                           idempotentHint: true, openWorldHint: true)
+    )
+
     public static let allTools: [Tool] = [
         catalogSearch,
         artistDetails,
@@ -292,6 +356,8 @@ public enum ToolCatalog {
         topCharts,
         playlistTracks,
         queuePlay,
+        homePodPlay,
+        homePodPause,
         collectionPlay,
         focusSession,
         playerStatus,
@@ -319,6 +385,8 @@ public enum ToolCatalog {
         topCharts.name: .t0,
         playlistTracks.name: .t0,
         queuePlay.name: .t0,
+        homePodPlay.name: .t0,
+        homePodPause.name: .t0,
         collectionPlay.name: .t0,
         focusSession.name: .t0,
         playerStatus.name: .t0,

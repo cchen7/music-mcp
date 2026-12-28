@@ -17,15 +17,21 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>1.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_airplay._tcp</string>
+	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>AgentDJ 需要发现同一网络中的 HomePod，并将你选择的歌曲发送到指定音箱播放。</string>
 	<key>NSAppleMusicUsageDescription</key>
 	<string>AgentDJ 需要访问媒体与 Apple Music，以便为你搜索曲库、控制播放，并在你开启权限时读取或管理资料库。 / AgentDJ uses Apple Music to search the catalog, control playback, and access your library when permitted.</string>
 </dict>
