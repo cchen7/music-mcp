@@ -515,7 +515,7 @@ public enum ToolDispatcher {
             throw AgentDJToolError(
                 code: .invalidArguments,
                 message: "'song_ids' contains \(rawIDs.count) items; maximum per call is \(ToolCatalog.maxQueuePlaySongs).",
-                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) song IDs per queue_play call."
+                hint: "Pass at most \(ToolCatalog.maxQueuePlaySongs) song IDs in one request."
             )
         }
 

@@ -37,13 +37,17 @@ struct HomePodEndpoint: Equatable, Sendable {
         return matches[0]
     }
 
-    static func catalogQueue(_ ids: [String]) throws -> Data {
+    static func validateCatalogIDs(_ ids: [String]) throws {
         guard (1...ToolCatalog.maxQueuePlaySongs).contains(ids.count),
-              ids.allSatisfy({ MusicKitMusicService.isValidCatalogStoreSongID($0) && (UInt64($0) ?? 0) > 0 })
+              ids.allSatisfy({ $0.utf8.count <= 20 && MusicKitMusicService.isValidCatalogStoreSongID($0) && (UInt64($0) ?? 0) > 0 })
         else {
             throw AgentDJToolError(code: .invalidArguments, message: "Expected 1–50 catalog song IDs.",
                                    hint: "Use playable song IDs returned by catalog_search.")
         }
+    }
+
+    static func catalogQueue(_ ids: [String]) throws -> Data {
+        try validateCatalogIDs(ids)
         // Apple Music's store tracklist format. Preserve order and intentional repeats.
         return try PropertyListSerialization.data(
             fromPropertyList: ["PQty": 3, "PQst": ids, "PQip": true, "PQri": 0, "PQts": 0, "PQtr": 0] as [String: Any],

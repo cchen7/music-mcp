@@ -6,7 +6,7 @@ import SRP
 // Control-only AirPlay 2, interoperating with apple-protocols 6ab7a66d.
 // Each operation owns its connections on one worker thread; no persistent pairing or audio stream.
 enum HomePodFailure: Error {
-    case transport, malformed, pairing, wrongTarget, grouped, unsupported, rejected, unconfirmed
+    case transport, malformed, pairing, wrongTarget, grouped, unsupported, rejected, commandRefused, unconfirmed
 }
 
 extension Data {

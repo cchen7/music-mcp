@@ -135,7 +135,66 @@ final class HomePodTests: XCTestCase {
         let denied = F.blob(6, F.blob(3, F.int(1, 401)))
         XCTAssertThrowsError(try HomePodState.checkResult(F(denied)))
         XCTAssertThrowsError(try HomePodState.checkResult(F(F.int(2, 104))))
+        XCTAssertThrowsError(try HomePodState.checkResult(F(F.blob(2, Data([0, 104]))))) {
+            XCTAssertEqual($0 as? HomePodFailure, .commandRefused)
+        }
+        XCTAssertThrowsError(try HomePodState.checkResult(F(F.blob(2, Data([0x80]))))) {
+            XCTAssertEqual($0 as? HomePodFailure, .malformed)
+        }
+        try HomePodState.checkResult(F(F.blob(2, Data([0, 0]))))
         try HomePodState.checkResult(F(F.int(2, 0)))
+    }
+
+    func testProgressNeedsTwoConsecutiveMatchingSamplesFromTheMusicPlayer() throws {
+        var state = HomePodState()
+        let path = state.path
+        func sample(_ id: UInt64, _ seconds: Double) throws -> HomePodQueue {
+            let entry = F.blob(2, F.blob(2, F.int(54, id) + F.double(35, seconds)))
+            return try HomePodQueue(F(F.blob(9, path) + F.blob(3, F.blob(5, path) + entry)))
+        }
+        func player(_ name: String) throws -> MediaFields {
+            try F(F.envelope(46, 50, F.blob(1, F.str(2, name)), id: "primary"))
+        }
+        func status(_ code: UInt64) throws -> MediaFields {
+            try F(F.envelope(4, 9, F.blob(9, path) + F.int(6, code), id: "state"))
+        }
+        var progress = HomePodProgress(ids: ["101"])
+        try state.consume(player("other.player"))
+        try state.consume(status(1))
+        XCTAssertNil(progress.observe(try sample(101, 0), state: state))
+        try state.consume(player(HomePodState.music))
+        XCTAssertNil(progress.observe(try sample(101, 1), state: state))
+        XCTAssertNil(progress.observe(try sample(101, 1), state: state))
+        XCTAssertNil(progress.observe(try sample(102, 2), state: state))
+        XCTAssertNil(progress.observe(try sample(101, 3), state: state))
+        try state.consume(status(2))
+        XCTAssertNil(progress.observe(try sample(101, 4), state: state))
+        try state.consume(status(1))
+        XCTAssertNil(progress.observe(try sample(101, 5), state: state))
+        XCTAssertNil(progress.observe(try sample(101, .nan), state: state))
+        XCTAssertNil(progress.observe(try sample(101, 6), state: state))
+        XCTAssertEqual(progress.observe(try sample(101, 7), state: state), 7)
+    }
+
+    func testBusyOrUnknownCurrentSourceCannotBeSilentlyReplaced() throws {
+        var state = HomePodState()
+        try state.consume(F(F.envelope(15, 20, F.str(2, "Studio"), id: "hello")))
+        let command = F.int(1, 48) + F.int(2, 1) + F.blob(17, Data([7, 3]))
+        let capabilities = F.blob(9, state.path) + F.blob(2, F.blob(1, command))
+        try state.consume(F(F.envelope(72, 75, capabilities, id: "caps")))
+        XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
+        let otherClient = F.blob(1, F.str(2, "other.player"))
+        try state.consume(F(F.envelope(46, 50, otherClient, id: "primary")))
+        XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
+        let route = F.blob(2, F.str(2, "other.player"))
+        for value: UInt64 in [0, 1] {
+            try state.consume(F(F.envelope(4, 9, F.blob(9, route) + F.int(6, value), id: "busy")))
+            XCTAssertThrowsError(try state.permits(.play(["101"], replace: false)))
+        }
+        try state.permits(.play(["101"], replace: true))
+        try state.consume(F(F.envelope(4, 9, F.blob(9, route) + F.int(6, 2), id: "paused")))
+        try state.permits(.play(["101"], replace: false))
+        XCTAssertThrowsError(try state.permits(.pause))
     }
 
     func testReadbackRequiresMusicPlayerAndExactPrefix() throws {

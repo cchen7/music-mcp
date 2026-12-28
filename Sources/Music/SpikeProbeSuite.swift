@@ -16,7 +16,13 @@ public enum SpikeProbeSuite {
                 let connection = try HomePodMessages(endpoint)
                 let queue = try connection.queue(length: 10)
                 let state = connection.playback
-                raw = "single=\(state.single) appleMusic=\(state.primary == HomePodState.music) tracks=\(queue.entries.count) ids=\(queue.entries.filter { !$0.isEmpty }.count) queue=\(state.canQueue) pause=\(state.canPause) playing=\(state.playing) hasProgress=\(queue.position != nil)"
+                let eligible = (try? state.permits(.play([], replace: false))) != nil
+                raw = """
+                single=\(state.single) appleMusic=\(state.primary == HomePodState.music)
+                tracks=\(queue.entries.count) ids=\(queue.entries.filter { !$0.isEmpty }.count)
+                queue=\(state.canQueue) pause=\(state.canPause) playing=\(state.playing)
+                hasProgress=\(queue.position != nil) safeToStart=\(eligible)
+                """
             } catch let failure as HomePodFailure {
                 raw = "channel_error=\(failure)"
             } catch {

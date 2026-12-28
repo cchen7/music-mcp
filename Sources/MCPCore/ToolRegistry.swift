@@ -15,6 +15,12 @@ public enum AgentDJErrorCode: String, Codable, Sendable {
 }
 
 public struct AgentDJToolError: Error, Codable, Equatable, Sendable {
+    public static let unconfirmedHomePod = Self(
+        code: .upstreamError,
+        message: "HomePod playback change could not be confirmed.",
+        hint: "The command may already have taken effect. Check the speaker before retrying. Never fall back to Mac playback."
+    )
+
     public let code: AgentDJErrorCode
     public let message: String
     public let hint: String

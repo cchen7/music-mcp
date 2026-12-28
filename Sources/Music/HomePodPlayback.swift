@@ -70,10 +70,17 @@ struct HomePodState {
     static func checkResult(_ reply: MediaFields) throws {
         let nested = try reply.nested(6)
         guard (reply.number(1) ?? 0) == 0, (nested?.number(2) ?? 0) == 0, nested?.bytes(5) == nil,
-              (reply.numbers[2] ?? []).allSatisfy({ $0 == 0 }) else { throw HomePodFailure.rejected }
+              (reply.numbers[2] ?? []).allSatisfy({ $0 == 0 }) else { throw HomePodFailure.commandRefused }
+        // Repeated handler statuses may also be packed into a length-delimited field.
+        for block in reply.blocks[2] ?? [] {
+            var cursor = block.startIndex
+            while cursor < block.endIndex {
+                guard try MediaFields.varint(block, &cursor) == 0 else { throw HomePodFailure.commandRefused }
+            }
+        }
         for status in nested?.blocks[3] ?? [] {
             let item = try MediaFields(status)
-            guard (item.number(1) ?? 0) == 0, item.bytes(4) == nil else { throw HomePodFailure.rejected }
+            guard (item.number(1) ?? 0) == 0, item.bytes(4) == nil else { throw HomePodFailure.commandRefused }
         }
     }
 }
@@ -127,14 +134,39 @@ extension HomePodState {
         guard single else { throw HomePodFailure.grouped }
         switch request {
         case .pause:
-            guard primary == Self.music, canPause else { throw HomePodFailure.unsupported }
+            guard primary == Self.music, paused || canPause else { throw HomePodFailure.unsupported }
         case .play(_, let replace):
             guard canQueue else { throw HomePodFailure.unsupported }
             if hasActivePlayback && !replace {
                 throw AgentDJToolError(code: .invalidArguments, message: "The HomePod is already playing.",
                                        hint: "Only set replace_playing when the user wants to interrupt current playback.")
             }
+            if !replace {
+                guard let primary, let status = playerStates[primary], status != 0 else {
+                    throw HomePodFailure.unsupported
+                }
+            }
         }
+    }
+}
+
+/// Require consecutive observations from the correct player. A good response followed by an
+/// unrelated queue, a pause or a missing position must not count toward playback confirmation.
+struct HomePodProgress {
+    let ids: [String]
+    private var previous: Double?
+
+    init(ids: [String]) { self.ids = ids }
+
+    mutating func observe(_ queue: HomePodQueue, state: HomePodState) -> Double? {
+        guard state.primary == HomePodState.music, state.playing, queue.matches(ids),
+              let position = queue.position else {
+            previous = nil
+            return nil
+        }
+        defer { previous = position }
+        guard let previous, position > previous + 0.1 else { return nil }
+        return position
     }
 }
 
@@ -165,18 +197,15 @@ enum HomePodRequest: Sendable {
                 try remote.command(48, path: initial.path, playlist: payload)
                 // AutoPlay may extend the tail. Verify the requested prefix and two observations
                 // of the same first track before claiming that the speaker started.
-                var firstPosition: Double?
+                var progress = HomePodProgress(ids: ids)
                 for _ in 0..<7 {
                     Thread.sleep(forTimeInterval: 1.05)
                     let queue = try remote.queue(length: ids.count)
                     let state = remote.playback
-                    guard state.primary == HomePodState.music, state.playing, queue.matches(ids),
-                          let position = queue.position else { firstPosition = nil; continue }
-                    if let start = firstPosition, position > start + 0.1 {
+                    if let position = progress.observe(queue, state: state) {
                         return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: position,
                                               autoplay: state.autoplay)
                     }
-                    firstPosition = position
                 }
             case .pause:
                 if !remote.playback.paused {
@@ -194,10 +223,12 @@ enum HomePodRequest: Sendable {
             throw HomePodFailure.unconfirmed
         } catch let error as AgentDJToolError {
             throw error
+        } catch HomePodFailure.commandRefused {
+            throw AgentDJToolError(code: .upstreamError, message: "The HomePod declined the Apple Music command.",
+                                   hint: "Check the speaker's Apple Music access. Do not switch to Mac playback.")
         } catch {
             if sent {
-                throw AgentDJToolError(code: .upstreamError, message: "HomePod playback change could not be confirmed.",
-                                       hint: "The speaker may already have changed. Check it before retrying. Never fall back to Mac playback.")
+                throw AgentDJToolError.unconfirmedHomePod
             }
             let hint: String
             switch error as? HomePodFailure {

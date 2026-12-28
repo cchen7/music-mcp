@@ -833,6 +833,9 @@ public struct ResidentAutoLauncher: Sendable {
         do {
             return try client.callTool(params: params, clientInfo: clientInfo)
         } catch {
+            if params.name == ToolCatalog.homePodPlay.name || params.name == ToolCatalog.homePodPause.name {
+                return AgentDJToolError.unconfirmedHomePod.toCallToolResult()
+            }
             return AgentDJToolError(
                 code: .appUnavailable,
                 message: "AgentDJ resident channel call failed: \(error.localizedDescription)",
