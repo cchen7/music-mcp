@@ -15,6 +15,18 @@ public enum AgentDJErrorCode: String, Codable, Sendable {
 }
 
 public struct AgentDJToolError: Error, Codable, Equatable, Sendable {
+    public static let invalidHomePodVolume = Self(
+        code: .invalidArguments,
+        message: "Invalid HomePod volume.",
+        hint: "Use one integer volume (0–100) or a nonzero delta (−100 to 100) with homepod_volume. Playback accepts volume only."
+    )
+
+    public static let unconfirmedHomePodVolume = Self(
+        code: .upstreamError,
+        message: "HomePod volume may have changed. No playback command was sent.",
+        hint: "Query homepod_volume without volume or delta. Do not automatically retry or switch to Mac playback."
+    )
+
     public static let unconfirmedHomePod = Self(
         code: .upstreamError,
         message: "HomePod playback change could not be confirmed.",

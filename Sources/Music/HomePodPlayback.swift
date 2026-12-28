@@ -35,6 +35,7 @@ struct HomePodState {
     private(set) var canPause = false
     private(set) var autoplay: Bool?
     private(set) var single = false
+    private(set) var volumeOutput = HomePodVolumeOutput()
 
     private mutating func bind(_ player: HomePodPlayer, route: Data) throws {
         if let bound = paths[player.bundle], bound != player {
@@ -70,7 +71,14 @@ struct HomePodState {
                 single = false
                 throw HomePodFailure.grouped
             }
-            if message.number(1) == 15 { single = true }
+            let initial = message.number(1) == 15
+            volumeOutput.update(info, initial: initial)
+            if initial { single = true }
+        case 17:
+            volumeOutput.capabilities(try message.nested(22))
+        case 64:
+            let change = try message.nested(68)
+            volumeOutput.capabilities(try change?.nested(1), output: change?.text(4))
         case 65:
             guard let outputs = try message.nested(69) else { throw HomePodFailure.malformed }
             if (outputs.blocks[1]?.count ?? 0) > 1 || (outputs.blocks[3]?.count ?? 0) > 1 {
@@ -184,15 +192,17 @@ struct HomePodQueue {
 
 public struct HomePodReceipt: Codable, Equatable, Sendable {
     public let state: String
-    public let speaker_state: String
+    public let speaker_state: String?
+    public let volume: Int?
     public let progress_verified: Bool?
     public let message: String?
     public let resolved_song_ids: [String]
     public let elapsed_s: Double?
     public let autoplay: Bool?
 
-    init(state: String, resolved_song_ids: [String], elapsed_s: Double?, autoplay: Bool?) {
+    init(state: String, resolved_song_ids: [String], elapsed_s: Double?, autoplay: Bool?, volume: Int? = nil) {
         self.state = state
+        self.volume = volume
         self.resolved_song_ids = resolved_song_ids
         self.elapsed_s = elapsed_s
         self.autoplay = autoplay
@@ -200,15 +210,27 @@ public struct HomePodReceipt: Codable, Equatable, Sendable {
         progress_verified = state == "paused" ? nil : elapsed_s != nil
         message = state == "queue_confirmed" ? "已投送，音箱报告播放中，进度未确认" : nil
     }
+
+    init(volume: Int) {
+        self.volume = volume
+        state = "volume_confirmed"
+        speaker_state = nil
+        resolved_song_ids = []
+        progress_verified = nil
+        message = nil
+        elapsed_s = nil
+        autoplay = nil
+    }
 }
 
 extension HomePodState {
     func permits(_ request: HomePodRequest) throws {
         guard single else { throw HomePodFailure.grouped }
         switch request {
+        case .volume: break
         case .pause:
             guard primary == Self.music, paused || canPause else { throw HomePodFailure.unsupported }
-        case .play(_, let replace):
+        case .play(_, let replace, _):
             guard canQueue else { throw HomePodFailure.unsupported }
             if !replace {
                 if playing || primary.flatMap(status) == 1 {
@@ -250,58 +272,70 @@ struct HomePodProgress {
         return position
     }
 
-    mutating func receipt(for queue: HomePodQueue, state: HomePodState) -> HomePodReceipt? {
+    mutating func receipt(for queue: HomePodQueue, state: HomePodState, volume: Int? = nil) -> HomePodReceipt? {
         if let position = observe(queue, state: state) {
             return HomePodReceipt(state: "playing", resolved_song_ids: ids, elapsed_s: position,
-                                  autoplay: state.autoplay)
+                                  autoplay: state.autoplay, volume: volume)
         }
         // Some speakers only publish the initial position until pause or track change.
         guard matches >= 3 else { return nil }
         return HomePodReceipt(state: "queue_confirmed", resolved_song_ids: ids, elapsed_s: nil,
-                              autoplay: state.autoplay)
+                              autoplay: state.autoplay, volume: volume)
     }
 }
 
 enum HomePodRequest: Sendable {
-    case play([String], replace: Bool)
+    case play([String], replace: Bool, volume: Int? = nil)
     case pause
+    case volume(HomePodVolume)
 
     func perform(on speaker: String) async throws -> HomePodReceipt {
         let endpoint = try await HomePodEndpoint.unique(named: speaker, in: HomePodDiscovery.discover())
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try execute(endpoint) })
+                continuation.resume(with: Result { try execute { try HomePodMessages(endpoint) } })
             }
         }
     }
 
-    private func execute(_ endpoint: HomePodEndpoint) throws -> HomePodReceipt {
+    func execute(wait: (TimeInterval) -> Void = Thread.sleep(forTimeInterval:),
+                 connect: () throws -> any HomePodSession) throws -> HomePodReceipt {
         var sent = false
+        var volumeWritten = false
         do {
-            let remote = try HomePodMessages(endpoint)
-            let initial = try remote.queue(length: 1)
-            try remote.playback.permits(self)
+            let remote = try connect()
             switch self {
-            case .play(let ids, _):
+            case .volume(let change):
+                try remote.playback.permits(self)
+                let level = try remote.applyVolume(change, for: self, didWrite: &volumeWritten, wait: wait)
+                return HomePodReceipt(volume: level)
+            case .play(let ids, _, let volume):
                 let payload = try HomePodEndpoint.catalogQueue(ids)
+                let initial = try remote.queue(length: 1)
+                try remote.playback.permits(self)
+                let confirmed = try volume.map {
+                    try remote.applyVolume(.set($0), for: self, didWrite: &volumeWritten, wait: wait)
+                }
                 sent = true
                 try remote.command(48, path: initial.path, playlist: payload)
                 // AutoPlay may extend the tail. Verify the requested prefix and two observations
                 // of the same first track before claiming that the speaker started.
                 var progress = HomePodProgress(ids: ids)
                 for _ in 0..<7 {
-                    Thread.sleep(forTimeInterval: 1.05)
+                    wait(1.05)
                     let queue = try remote.queue(length: ids.count)
-                    if let receipt = progress.receipt(for: queue, state: remote.playback) { return receipt }
+                    if let receipt = progress.receipt(for: queue, state: remote.playback, volume: confirmed) { return receipt }
                 }
             case .pause:
+                let initial = try remote.queue(length: 1)
+                try remote.playback.permits(self)
                 if !remote.playback.paused {
                     sent = true
-                    try remote.command(2, path: initial.path)
+                    try remote.command(2, path: initial.path, playlist: nil)
                 }
                 for _ in 0..<4 {
-                    Thread.sleep(forTimeInterval: 0.5)
+                    wait(0.5)
                     _ = try remote.queue(length: 1)
                     if remote.playback.paused && remote.playback.primary == HomePodState.music {
                         return HomePodReceipt(state: "paused", resolved_song_ids: [], elapsed_s: nil, autoplay: nil)
@@ -309,14 +343,21 @@ enum HomePodRequest: Sendable {
                 }
             }
             throw HomePodFailure.unconfirmed
+        } catch where volumeWritten && !sent {
+            throw AgentDJToolError.unconfirmedHomePodVolume
         } catch let error as AgentDJToolError {
             throw error
         } catch HomePodFailure.commandRefused {
             throw AgentDJToolError(code: .upstreamError, message: "The HomePod declined the Apple Music command.",
-                                   hint: "Check the speaker's Apple Music access. Do not switch to Mac playback.")
+                                   hint: volumeWritten ? "The volume changed. Check Apple Music access before retrying." :
+                                       "Check the speaker's Apple Music access. Do not switch to Mac playback.")
         } catch {
             if sent {
                 throw AgentDJToolError.unconfirmedHomePod
+            }
+            if case .volume = self {
+                throw AgentDJToolError(code: .appUnavailable, message: "No HomePod volume change was sent.",
+                                       hint: "Check the selected single speaker, connection and volume controls.")
             }
             let hint: String
             switch error as? HomePodFailure {

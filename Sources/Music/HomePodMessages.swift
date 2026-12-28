@@ -5,6 +5,7 @@ import Foundation
 struct MediaFields {
     private(set) var numbers: [Int: [UInt64]] = [:]
     private(set) var blocks: [Int: [Data]] = [:]
+    private(set) var fixed32 = Set<Int>()
 
     init(_ data: Data) throws {
         var cursor = data.startIndex
@@ -25,6 +26,7 @@ struct MediaFields {
                 blocks[field, default: []].append(try Self.block(data, &cursor))
             case 5:
                 let value = try data.number(UInt32.self, at: cursor - data.startIndex)
+                fixed32.insert(field)
                 numbers[field, default: []].append(UInt64(UInt32(littleEndian: value)))
                 cursor += 4
             default:
@@ -108,7 +110,7 @@ extension HomePodState {
     }
 }
 
-final class HomePodMessages {
+final class HomePodMessages: HomePodSession {
     private let stream: HomePodChannel
     private let connection: HomePodConnection
     private var sequence = UInt64.random(in: 0x1_00000000...0x1_ffffffff)
@@ -199,6 +201,20 @@ final class HomePodMessages {
         let queue = try HomePodQueue(state)
         try playback.verify(queue.player)
         return queue
+    }
+
+    func readVolume(output: String) throws -> Int {
+        let id = UUID().uuidString
+        try send(MediaFields.envelope(49, 53, MediaFields.str(1, output), id: id))
+        return try HomePodVolume.percent(from: reply(id))
+    }
+
+    func writeVolume(_ percent: Int, output: String) throws {
+        let id = UUID().uuidString
+        let body = try HomePodVolume.setBody(percent, output: output)
+        try send(MediaFields.envelope(51, 55, body, id: id))
+        // A successful exchange is not evidence of the new level. Always read it back.
+        _ = try reply(id)
     }
 
     func command(_ command: UInt64, path: Data, playlist: Data? = nil) throws {
