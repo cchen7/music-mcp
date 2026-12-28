@@ -744,17 +744,21 @@ public actor MusicKitMusicService: MusicService {
         )
     }
 
-    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool) async throws -> HomePodReceipt {
+    public func homePodPlay(songIDs: [String], speaker: String?, replacePlaying: Bool, volume: Int? = nil) async throws -> HomePodReceipt {
         try await controlHomePod(speaker) {
             try HomePodEndpoint.validateCatalogIDs(songIDs)
             try await requireActiveSubscription()
             let ids = try await resolveCatalogSongs(songIDs: songIDs).map { $0.summary.id }
-            return .play(ids, replace: replacePlaying)
+            return .play(ids, replace: replacePlaying, volume: volume)
         }
     }
 
     public func homePodPause(speaker: String?) async throws -> HomePodReceipt {
         try await controlHomePod(speaker) { .pause }
+    }
+
+    public func homePodVolume(speaker: String?, change: HomePodVolume) async throws -> HomePodReceipt {
+        try await controlHomePod(speaker) { .volume(change) }
     }
 
     private func controlHomePod(_ speaker: String?, operation: () async throws -> HomePodRequest) async throws -> HomePodReceipt {

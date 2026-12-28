@@ -116,7 +116,7 @@ final class HomePodMessages: HomePodSession {
     private var sequence = UInt64.random(in: 0x1_00000000...0x1_ffffffff)
     private(set) var playback = HomePodState()
 
-    init(_ endpoint: HomePodEndpoint) throws {
+    init(_ endpoint: HomePodEndpoint, volumeUpdates: Bool = false) throws {
         let connection = try HomePodConnection(endpoint)
         self.connection = connection
         stream = try connection.open()
@@ -138,10 +138,16 @@ final class HomePodMessages: HomePodSession {
         }
         try send(F.envelope(38, 42, F.int(1, 2), id: UUID().uuidString))
         // Request zero-size artwork in queue reads and discard any push artwork.
-        let updates = F.int(1, 1) + F.int(2, 1) + F.int(3, 0) + F.int(4, 0) + F.int(5, 0) + F.int(6, 1)
+        let updates = Self.clientUpdates(volume: volumeUpdates)
         try send(F.envelope(16, 21, updates, id: UUID().uuidString))
         try send(F.envelope(3, 8, Data(), id: UUID().uuidString))
         _ = try receive(nil, until: ProcessInfo.processInfo.systemUptime + 1.6)
+    }
+
+    static func clientUpdates(volume: Bool) -> Data {
+        // Without volume updates some receivers never announce absolute control support.
+        typealias F = MediaFields
+        return F.int(1, 1) + F.int(2, 1) + F.int(3, volume ? 1 : 0) + F.int(4, 0) + F.int(5, 0) + F.int(6, 1)
     }
 
     private func header(_ size: Int, command: String, sequence: UInt64) -> Data {

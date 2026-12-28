@@ -123,7 +123,7 @@ public enum PlaybackAction: String, Codable, CaseIterable, Sendable {
 
 public enum ToolCatalog {
     public static let serverName = "agentdj"
-    public static let serverVersion = "1.1.0"
+    public static let serverVersion = "1.1.1"
     public static let maxSearchQueries = 10
     public static let defaultSearchLimitPerType = 5
     public static let maxSearchLimitPerType = 25
@@ -321,15 +321,44 @@ public enum ToolCatalog {
         .object(["required": .array([.string("use_default")])])
     ])
 
+    private static let homePodVolumeArgument: Value = .object([
+        "type": .string("integer"), "minimum": .int(0), "maximum": .int(100),
+        "description": .string("Absolute volume in percent. Only supply when explicitly requested. Omit to preserve the current level.")
+    ])
+
+    public static let homePodVolume = Tool(
+        name: "homepod_volume",
+        title: "HomePod Volume",
+        description: "Only for explicit HomePod requests. Read a single speaker's current volume with just its target. To change it, supply either volume (absolute percent) or delta (signed percentage points, clamped to 0–100). Returns the measured volume. Never auto-retry. Does not change the queue, mute switch or Mac volume. For playback at a requested volume use homepod_play directly.",
+        inputSchema: .object([
+            "type": .string("object"),
+            "properties": .object([
+                "speaker": speakerArgument, "use_default": defaultSpeakerArgument,
+                "volume": homePodVolumeArgument,
+                "delta": .object([
+                    "type": .string("integer"), "minimum": .int(-100), "maximum": .int(100),
+                    "not": .object(["const": .int(0)]),
+                    "description": .string("Signed change in percentage points, e.g. -5 to lower 50% to 45%.")
+                ])
+            ]),
+            "oneOf": homePodTarget,
+            "not": .object(["required": .array([.string("volume"), .string("delta")])]),
+            "additionalProperties": .bool(false)
+        ]),
+        annotations: .init(title: "HomePod Volume", readOnlyHint: false, destructiveHint: false,
+                           idempotentHint: false, openWorldHint: true)
+    )
+
     public static let homePodPlay = Tool(
         name: "homepod_play",
         title: "Play on HomePod",
-        description: "Only for explicit HomePod requests. Send 1–50 playable Apple Music catalog song IDs in order to a single HomePod. Replaces its temporary queue. AutoPlay may add songs afterwards. Does not save a playlist or change Mac playback. For queue_confirmed report the returned message: the speaker reports playing but progress is unverified. Never automatically retry or fall back to queue_play.",
+        description: "Only for explicit HomePod requests. Send 1–50 playable Apple Music catalog song IDs in order to a single HomePod. If requested, pass volume here to set and verify it before playback. Replaces its temporary queue. AutoPlay may add songs afterwards. Does not save a playlist or change Mac playback. For queue_confirmed report the returned message: the speaker reports playing but progress is unverified. Never automatically retry or fall back to queue_play.",
         inputSchema: .object([
             "type": .string("object"),
             "properties": .object([
                 "speaker": speakerArgument,
                 "use_default": defaultSpeakerArgument,
+                "volume": homePodVolumeArgument,
                 "song_ids": .object([
                     "type": .string("array"), "items": .object(["type": .string("string")]),
                     "minItems": .int(1), "maxItems": .int(maxQueuePlaySongs),
@@ -370,6 +399,7 @@ public enum ToolCatalog {
         queuePlay,
         homePodPlay,
         homePodPause,
+        homePodVolume,
         collectionPlay,
         focusSession,
         playerStatus,
@@ -399,6 +429,7 @@ public enum ToolCatalog {
         queuePlay.name: .t0,
         homePodPlay.name: .t0,
         homePodPause.name: .t0,
+        homePodVolume.name: .t0,
         collectionPlay.name: .t0,
         focusSession.name: .t0,
         playerStatus.name: .t0,

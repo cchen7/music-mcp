@@ -13,12 +13,13 @@ public enum SpikeProbeSuite {
             do {
                 guard let target = ProcessInfo.processInfo.environment["AGENTDJ_TEST_ROOM"] else { return "target_missing" }
                 let endpoint = try await HomePodEndpoint.unique(named: target, in: HomePodDiscovery.discover())
-                let connection = try HomePodMessages(endpoint)
+                let connection = try HomePodMessages(endpoint, volumeUpdates: true)
                 let queue = try connection.queue(length: 10)
                 let state = connection.playback
+                let absolute = (try? state.volumeOutput.identifier(writing: true)) != nil
                 let eligible = (try? state.permits(.play([], replace: false))) != nil
                 raw = """
-                single=\(state.single) appleMusic=\(state.primary == HomePodState.music)
+                single=\(state.single) appleMusic=\(state.primary == HomePodState.music) absoluteVolume=\(absolute)
                 tracks=\(queue.entries.count) ids=\(queue.entries.filter { !$0.isEmpty }.count)
                 queue=\(state.canQueue) pause=\(state.canPause) playing=\(state.playing)
                 hasProgress=\(queue.position != nil) safeToStart=\(eligible)

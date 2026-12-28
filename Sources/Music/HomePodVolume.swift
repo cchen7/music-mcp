@@ -40,6 +40,7 @@ public enum HomePodVolume: Sendable, Equatable {
 struct HomePodVolumeOutput {
     private var name: String?
     private var uid: String?
+    private var usesFallback = false
     private var invalidated = false
     private var absolute = false
 
@@ -47,10 +48,12 @@ struct HomePodVolumeOutput {
         let device = info.text(19).flatMap { $0.isEmpty ? nil : $0 }
         if initial && name == nil {
             name = info.text(2)
+            usesFallback = device == nil
             uid = device ?? info.text(1)
         }
         if let changed = info.text(2), changed != name { invalidated = true }
         if let device, device != uid { invalidated = true }
+        if usesFallback, let fallback = info.text(1), fallback != uid { invalidated = true }
     }
 
     mutating func capabilities(_ info: MediaFields?, output: String? = nil) {

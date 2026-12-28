@@ -837,6 +837,9 @@ public struct ResidentAutoLauncher: Sendable {
         do {
             return try client.callTool(params: params, clientInfo: clientInfo)
         } catch {
+            if params.name == ToolCatalog.homePodVolume.name {
+                return AgentDJToolError.unconfirmedHomePodVolume.toCallToolResult()
+            }
             if params.name == ToolCatalog.homePodPlay.name || params.name == ToolCatalog.homePodPause.name {
                 return AgentDJToolError.unconfirmedHomePod.toCallToolResult()
             }

@@ -289,12 +289,21 @@ enum HomePodRequest: Sendable {
     case pause
     case volume(HomePodVolume)
 
+    var requestsVolume: Bool {
+        switch self {
+        case .volume, .play(_, _, .some): return true
+        default: return false
+        }
+    }
+
     func perform(on speaker: String) async throws -> HomePodReceipt {
         let endpoint = try await HomePodEndpoint.unique(named: speaker, in: HomePodDiscovery.discover())
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result { try execute { try HomePodMessages(endpoint) } })
+                continuation.resume(with: Result {
+                    try execute { try HomePodMessages(endpoint, volumeUpdates: requestsVolume) }
+                })
             }
         }
     }
@@ -353,6 +362,11 @@ enum HomePodRequest: Sendable {
                                        "Check the speaker's Apple Music access. Do not switch to Mac playback.")
         } catch {
             if sent {
+                if volumeWritten {
+                    throw AgentDJToolError(code: .upstreamError,
+                                           message: "HomePod volume changed, but playback could not be confirmed.",
+                                           hint: AgentDJToolError.unconfirmedHomePod.hint)
+                }
                 throw AgentDJToolError.unconfirmedHomePod
             }
             if case .volume = self {

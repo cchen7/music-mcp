@@ -55,13 +55,27 @@ public enum ToolDispatcher {
     /// Enforce the same routing boundary on both sides of IPC, including during app updates.
     static func routingError(_ params: CallTool.Parameters, residentVersion: String? = nil) -> AgentDJToolError? {
         let args = params.arguments ?? [:]
-        let play = params.name == ToolCatalog.homePodPlay.name
-        if !play && params.name != ToolCatalog.homePodPause.name {
-            guard args["speaker"] != nil || args["use_default"] != nil || args["replace_playing"] != nil else { return nil }
+        var allowed = ["speaker", "use_default"]
+        switch params.name {
+        case ToolCatalog.homePodPlay.name: allowed += ["song_ids", "replace_playing", "volume"]
+        case ToolCatalog.homePodVolume.name: allowed += ["volume", "delta"]
+        case ToolCatalog.homePodPause.name: break
+        default:
+            guard ["speaker", "use_default", "replace_playing", "volume", "delta"].contains(where: { args[$0] != nil })
+            else { return nil }
             return AgentDJToolError(code: .invalidArguments, message: "This tool cannot target a HomePod.",
-                                    hint: "Only for explicit HomePod requests, use homepod_play or homepod_pause.")
+                                    hint: "Only for explicit HomePod requests, use homepod_play, homepod_volume or homepod_pause.")
         }
-        let allowed = play ? ["speaker", "use_default", "song_ids", "replace_playing"] : ["speaker", "use_default"]
+        if let raw = args["volume"] {
+            guard let value = raw.intValue, (0...100).contains(value), args["delta"] == nil else {
+                return .invalidHomePodVolume
+            }
+        }
+        if let raw = args["delta"] {
+            guard let delta = raw.intValue, (-100...100).contains(delta), delta != 0 else {
+                return .invalidHomePodVolume
+            }
+        }
         let named = args["speaker"]?.stringValue.map(HomePodSelection.isSelectable) == true && args["use_default"] == nil
         let preferred = args["speaker"] == nil && args["use_default"]?.boolValue == true
         guard args.keys.allSatisfy(allowed.contains), named || preferred,
@@ -186,13 +200,19 @@ public enum ToolDispatcher {
                 )
                 return try encodeSuccess(response)
 
-            case ToolCatalog.homePodPlay.name, ToolCatalog.homePodPause.name:
+            case ToolCatalog.homePodPlay.name, ToolCatalog.homePodPause.name, ToolCatalog.homePodVolume.name:
                 let args = params.arguments ?? [:]
                 let speaker = args["speaker"]?.stringValue
+                let volume = args["volume"]?.intValue
+                if params.name == ToolCatalog.homePodVolume.name {
+                    let change = volume.map(HomePodVolume.set) ?? args["delta"]?.intValue.map(HomePodVolume.adjust) ?? .read
+                    return try encodeSuccess(await service.homePodVolume(speaker: speaker, change: change))
+                }
                 if params.name == ToolCatalog.homePodPlay.name {
                     let parsed = try parseQueuePlayArguments(args)
                     return try encodeSuccess(await service.homePodPlay(
-                        songIDs: parsed.songIDs, speaker: speaker, replacePlaying: args["replace_playing"]?.boolValue ?? false
+                        songIDs: parsed.songIDs, speaker: speaker, replacePlaying: args["replace_playing"]?.boolValue ?? false,
+                        volume: volume
                     ))
                 }
                 return try encodeSuccess(await service.homePodPause(speaker: speaker))
