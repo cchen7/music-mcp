@@ -2,10 +2,25 @@ import Foundation
 import MCP
 import MCPCore
 import Music
-import Transport
+@testable import Transport
 import XCTest
 
 final class InternalChannelTests: XCTestCase {
+    func testMissingHomePodReplyOnlyWarnsAboutRequestedChanges() throws {
+        func failure(_ name: String, _ args: [String: Value]) -> AgentDJToolError? {
+            ResidentAutoLauncher.homePodChannelFailure(.init(name: name, arguments: args))
+        }
+        let read = try XCTUnwrap(failure("homepod_volume", ["speaker": .string("Studio")]))
+        XCTAssertEqual(read.code, .appUnavailable)
+        XCTAssertTrue(read.message.contains("read"))
+        XCTAssertEqual(failure("homepod_volume", ["delta": .int(-1)]), .unconfirmedHomePodVolume)
+        XCTAssertEqual(failure("homepod_volume", ["volume": .int(0)]), .unconfirmedHomePodVolume)
+        let combined = try XCTUnwrap(failure("homepod_play", ["volume": .int(50)]))
+        XCTAssertTrue(combined.message.contains("volume and playback"))
+        XCTAssertEqual(failure("homepod_play", [:]), .unconfirmedHomePod)
+        XCTAssertNil(failure("queue_play", [:]))
+    }
+
     private func makeShortTempDir() throws -> URL {
         let base = URL(fileURLWithPath: "/tmp", isDirectory: true)
             .appendingPathComponent("adj-\(UUID().uuidString.prefix(8))", isDirectory: true)
